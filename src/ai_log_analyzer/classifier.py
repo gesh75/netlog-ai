@@ -59,6 +59,11 @@ _KB_PATTERNS: list[tuple[str, str, str, str]] = [
                                                                          "medium",   "sdwan",      "SD-WAN member back in SLA"),
     (r"(?:fortios-(?:ips|utm|anomaly|virus|attack)).*(?:critical|high|attack|signature)|panos-threat.*severity=(?:critical|high)",
                                                                          "high",     "security",   "IPS/threat signature match"),
+    # Benign FortiOS LAN broadcast/multicast implicit-deny noise (mDNS, LLMNR, NetBIOS, Tuya/IoT discovery)
+    (r"fortios-(?:traffic|forward|local).*action=(?:deny|blocked|dropped).*(?:dstip=(?:ff02::|255\.255\.255\.255|\d+\.\d+\.\d+\.255\b)|dstport=(?:5353|5355|137|138|6666|6667|6537)\b).*policyid=0",
+                                                                         "info",     "traffic",    "Benign LAN broadcast/multicast drop"),
+    (r"fortios-(?:traffic|forward|local|app-ctrl|utm|ssl).*action=(?:accept|close|pass|client-rst|server-rst|timeout)\b",
+                                                                         "info",     "traffic",    "FortiOS normal session traffic"),
     (r"panos-traffic.*\b(?:deny|drop|reset-\w+)\b|fortios-(?:traffic|forward|local).*action=(?:deny|blocked|dropped)",
                                                                          "medium",   "security",   "Firewall/ACL deny event"),
     (r"fortios-(?:wireless|wifi).*(?:4[- ]way handshake failed|invalid 2/4 message|MIC failure)|wireless.*(?:handshake failed|invalid 2/4 message)",

@@ -241,7 +241,7 @@ Output STRICT JSON with this exact shape — no markdown, no preamble, no traili
       "goal": "One-sentence purpose of this phase.",
       "actions": [
         {
-          "cli": {"frr": "vtysh -c '...'", "junos": "show ...", "eos": "show ..."},
+          "cli": {"fortios": "diagnose ... / get ...", "frr": "vtysh -c '...'", "junos": "show ...", "eos": "show ..."},
           "expected": "What a healthy result looks like.",
           "note": "Context hint or warning."
         }
@@ -253,7 +253,7 @@ Output STRICT JSON with this exact shape — no markdown, no preamble, no traili
     {"name": "Optimize",  "goal": "...", "actions": [...]}
   ],
   "preventive_config": [
-    "# FRR/Junos/EOS config snippet to drop in",
+    "# Vendor-native config snippet (FortiOS / FRR / Junos / EOS) matching the affected device",
     "  neighbor <peer> bfd",
     "  ..."
   ],
@@ -1112,10 +1112,11 @@ OUTPUT BUDGET:
 
 RULES:
 1. Every finding must cite specific evidence — quote the config line or log message.
-2. Patches must be valid syntax for the platform (FRR vtysh / Junos set / Arista CLI).
+2. Patches must be valid syntax for the platform (FortiOS config/edit/set/end / FRR vtysh / Junos set / Arista CLI).
 3. Don't invent problems — if config looks fine, return empty findings + score 95.
 4. `score` is 0-100 — how mature the current config is for production resilience.
-5. Do NOT wrap your response in ```json fences. Output the raw JSON object only."""
+5. For FortiOS configs, NEVER suggest deleting built-in factory tables such as `config system timezone` blocks.
+6. Do NOT wrap your response in ```json fences. Output the raw JSON object only."""
 
 
 def optimize_config(

@@ -193,10 +193,12 @@ def api_run():
         return jsonify({"error": "hostname and command are required"}), 400
 
     # Try SSH proxy first
+    proxy_error = ""
     if network_tool.is_available(timeout=1.0):
         result = network_tool.run_command(hostname, command)
         if result.ok:
             return jsonify(result.to_dict())
+        proxy_error = result.error or "Command failed on network-tool (:5757)"
         # SSH failed — fall through to docker exec if it's a lab container
 
     # docker-exec fallback for FRR lab containers (off when DOCKER_EXEC_FALLBACK=false,
@@ -210,6 +212,12 @@ def api_run():
         d = result.to_dict()
         d["transport"] = "docker-exec"
         return jsonify(d)
+
+    if proxy_error:
+        return jsonify({
+            "error": f"NetTool (:5757) rejected command for {hostname}: {proxy_error}",
+            "hint": "Verify the target hostname is registered in NetTool (:5757) and the command matches the device OS.",
+        }), 502
 
     return jsonify({
         "error": "Could not execute — SSH proxy down and no docker-exec fallback for this host",
