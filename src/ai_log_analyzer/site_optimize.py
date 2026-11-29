@@ -766,6 +766,8 @@ Constraints:
 5. Don't repeat compliance findings as gaps unless strategic.
 6. Roadmap entries reference gap titles from gaps[] verbatim.
 7. Effort scale: S=hours, M=days, L=weeks, XL=months.
+8. Respect device roles strictly: NEVER propose firewall HA (`config system ha`), WAN/BGP uplinks, or firewall admin profiles (`config system accprofile`) on `access_point` or controller-managed `switch` devices (e.g., FortiAP / FortiSwitch inherit management via CAPWAP / FortiLink from the controlling FortiGate).
+9. For FortiOS configs, never flag factory built-in `config system timezone` tables as bloat.
 
 HOSTNAME ANCHORING (strict):
 - The user prompt contains an ALLOWED_HOSTNAMES array — the exact, validated inventory.

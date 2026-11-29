@@ -22,6 +22,22 @@ _COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("wan uplink", ("show ip interface brief", "show track", "show ip route 0.0.0.0")),
     ("vpn", ("show crypto session", "show crypto isakmp sa", "show logging | include IKE")),
 )
+_FORTIOS_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("vpn", ("get vpn ipsec tunnel summary", "diagnose vpn ike gateway list", "diagnose debug flow filter proto 50")),
+    ("ipsec", ("get vpn ipsec tunnel summary", "diagnose vpn ike gateway list", "get system interface physical")),
+    ("wi-fi", ("get wireless-controller wtp-status", "diagnose wireless-controller wlac -c sta", "show wireless-controller vap")),
+    ("handshake", ("get wireless-controller wtp-status", "diagnose wireless-controller wlac -c sta", "show wireless-controller vap")),
+    ("deny", ("diagnose sys session list", "show firewall policy", "diagnose debug flow filter addr <src-ip>")),
+    ("unsolicited", ("diagnose sys session list", "show firewall local-in-policy", "diagnose ips anomaly list")),
+    ("sd-wan", ("diagnose sys sdwan health-check", "diagnose sys sdwan member", "diagnose sys sdwan service")),
+    ("switch", ("execute switch-controller get-conn-status", "diagnose switch-controller switch-info port-stats", "show switch-controller managed-switch")),
+    ("bgp", ("get router info bgp summary", "get router info routing-table all", "diagnose ip router bgp all enable")),
+)
+
+
+def _is_fortios_item(item: dict[str, Any]) -> bool:
+    devices = item.get("devices") or []
+    return any(any(tok in str(d).lower() for tok in ("forti", "fgt", "fg-")) for d in devices)
 
 
 def _clean(value: object) -> str:
@@ -39,13 +55,20 @@ def next_commands(result: dict[str, Any], limit: int = _MAX_COMMANDS) -> list[st
     if not item:
         return []
     description = str(item.get("description") or "").lower()
-    for needle, matched in _COMMANDS:
-        if needle in description:
-            return [_clean(cmd) for cmd in matched[:limit]]
+    is_forti = _is_fortios_item(item)
+    if is_forti:
+        for needle, matched in _FORTIOS_COMMANDS:
+            if needle in description:
+                return [_clean(cmd) for cmd in matched[:limit]]
+    else:
+        for needle, matched in _COMMANDS:
+            if needle in description:
+                return [_clean(cmd) for cmd in matched[:limit]]
     entry = lookup(str(item.get("category") or ""), description)
+    vendor = "fortios" if is_forti else "ios"
     commands: list[str] = []
     for phase in entry.get("phases") or []:
-        commands.extend(phase_cli_for(phase, "ios"))
+        commands.extend(phase_cli_for(phase, vendor))
         if len(commands) >= limit:
             break
     return [_clean(cmd) for cmd in commands[:limit]]
