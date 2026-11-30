@@ -14,6 +14,7 @@ from ai_log_analyzer import __version__, audit, llm, rbac
 from ai_log_analyzer.adapters import network_tool
 from ai_log_analyzer.sources.manager import manager as source_manager
 from ai_log_analyzer.web.app import require_role
+from ai_log_analyzer.web.errors import safe_error_message
 
 bp = Blueprint('core', __name__)
 
@@ -55,7 +56,7 @@ def api_status_overview():
                 spool["sources"].append(row)
             spool["rows"] = sum(r["rows"] for r in spool["sources"])
         except Exception as exc:   # sqlite3.Error — the bar must still render
-            spool["error"] = str(exc)[:200]
+            spool["error"] = safe_error_message(exc, context="spool stats")
     for sid in source_manager.list_ids():
         src = source_manager.get(sid)
         if hasattr(src, "stats"):

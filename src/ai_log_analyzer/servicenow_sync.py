@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,12 +29,20 @@ from ai_log_analyzer.sources import outbound as _outbound
 from ai_log_analyzer.sources.base import (
     SourceAuthError,
     SourceError,
+    validate_api_path,
     validate_outbound_url,
 )
 
 _KEYWORDS = (
     "bgp", "ospf", "evpn", "mtu", "vlan", "vxlan", "firewall",
     "prefix-list", "route-map", "upgrade", "optic", "interface", "bfd",
+)
+
+# Endpoints the ServiceNow sync client may call (see validate_api_path).
+_SNOW_SYNC_PATHS = (
+    re.compile(r"/api/now/table/incident"),
+    re.compile(r"/api/now/table/incident/[A-Za-z0-9_-]{1,64}"),
+    re.compile(r"/api/now/table/change_request"),
 )
 _HIGH_RISK = {"high", "critical", "1", "2"}
 
@@ -285,9 +294,15 @@ class ServiceNowClient:
     ) -> dict[str, Any]:
         if not self.instance_url:
             raise SourceError("instance_url is required")
+        # Pin the path to the endpoints this client may call (a sys_id
+        # reflected back from the API must not steer the request elsewhere),
+        # then re-validate the fully built URL at the request site.
+        validate_api_path(path, _SNOW_SYNC_PATHS)
         url = self.instance_url + path
         if params:
             url = url + "?" + urllib.parse.urlencode(params)
+        validate_outbound_url(url, allow_private=self.allow_private,
+                              require_https=True, resolve=False)
         self._check_credential_binding()
         data = None if body is None else json.dumps(body).encode("utf-8")
         headers = {

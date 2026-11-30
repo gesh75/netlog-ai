@@ -88,7 +88,9 @@ def test_correlate_bad_min_severity_returns_400(client):
     assert resp.status_code == 400
     body = resp.get_json()
     assert body["ok"] is False
-    assert "Unknown" in body["error"]
+    # Since the CodeQL stack-trace-exposure fix, exception detail is logged
+    # server-side and the client gets a generic message.
+    assert body["error"] == "Request failed — see server logs for details."
 
 
 @pytest.mark.unit

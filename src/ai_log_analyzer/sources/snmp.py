@@ -1,6 +1,6 @@
 """SNMP trap receiver — UDP 162, SNMPv1/v2c/v3.
 
-Listens for traps on UDP (default ``0.0.0.0:162``) and feeds them into the
+Listens for traps on UDP (default ``127.0.0.1:162``) and feeds them into the
 same pipeline as syslog: each trap is rendered as a syslog-like line
 (``sources/snmp_proto.py:render_trap_line``) and written to the shared
 durable spool by the shared ``SpoolSink`` (``sources/spool_sink.py``), so
@@ -71,7 +71,12 @@ from ai_log_analyzer.sources.syslog import (
 
 log = logging.getLogger(__name__)
 
-_DEFAULT_BIND = "0.0.0.0"
+# Default bind is loopback (py/bind-socket-all-network-interfaces): the trap
+# receiver used to listen on all interfaces. Operators who need traps from
+# remote devices must set bind explicitly (config extra ``bind``,
+# ``--snmp-bind``, or NETLOG_SOURCE_traps_BIND) — same as the syslog
+# listener, which already defaults to 127.0.0.1.
+_DEFAULT_BIND = "127.0.0.1"
 _DEFAULT_PORT = 162
 _DEFAULT_COMMUNITY = "public"
 _DEFAULT_BUFFER_SIZE = 50_000  # lines kept (memory ring or spool rows per source)

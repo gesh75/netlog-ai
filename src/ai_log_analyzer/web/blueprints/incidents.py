@@ -14,6 +14,7 @@ from flask import Blueprint, jsonify, request
 import ai_log_analyzer.web.app as web_app
 from ai_log_analyzer import audit
 from ai_log_analyzer.web.app import _body_fields, require_role
+from ai_log_analyzer.web.errors import safe_error_message
 
 bp = Blueprint('incidents', __name__)
 
@@ -65,7 +66,7 @@ def api_correlate():
             min_severity=min_severity,
         )
     except ValueError as exc:  # unknown min_severity label
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": safe_error_message(exc, context="incident query")}), 400
     return jsonify(result)
 
 # ── Incident resolution (feeds retrieval precedents) ──────────────────

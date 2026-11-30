@@ -213,6 +213,25 @@ def validate_outbound_url(url: str, *, allow_private: bool = False,
                               "(plain http needs NETLOG_ALLOW_INSECURE_HTTP=1 or a private test host)")
     return url
 
+def validate_api_path(path: str, allowed: tuple[re.Pattern[str], ...]) -> str:
+    """Allowlist check for an outbound API path, applied at the request site.
+
+    ``validate_outbound_url`` pins the *host*; this pins the *path*: a caller
+    (or a value reflected back from the API, e.g. a ticket ``sys_id``) must
+    not steer a credentialed request onto an arbitrary endpoint. ``path`` may
+    carry a query string — only the path part is matched, and control
+    characters anywhere in it are rejected. Raises ``SourceError``.
+    """
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise SourceError("outbound API path must start with '/'")
+    if any(ord(c) < 32 or ord(c) == 127 for c in path):
+        raise SourceError("outbound API path contains control characters")
+    pure = path.split("?", 1)[0]
+    if not any(p.fullmatch(pure) for p in allowed):
+        raise SourceError("outbound API path is not allow-listed")
+    return path
+
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Config dataclass

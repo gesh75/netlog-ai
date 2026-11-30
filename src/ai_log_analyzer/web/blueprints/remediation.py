@@ -15,6 +15,7 @@ import ai_log_analyzer.web.app as web_app
 from ai_log_analyzer.deep_report import run_deep_report
 from ai_log_analyzer.sources import SourceError
 from ai_log_analyzer.web.app import _body_fields, _parse_bool, _topology_from_body, require_role
+from ai_log_analyzer.web.errors import safe_error_message
 
 bp = Blueprint('remediation', __name__)
 
@@ -94,7 +95,7 @@ def api_remediation():
         else:
             return jsonify({"ok": False, "error": f"unsupported action {action!r}"}), 400
     except SafetyViolationError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": safe_error_message(exc, context="remediation safety check")}), 400
 
     out = {"ok": True, "plan": plan.to_dict(), "markdown_card": plan.to_markdown_card()}
     export = (body.get("export") or "").strip().lower()
@@ -103,7 +104,7 @@ def api_remediation():
         try:
             out["export"] = {"format": export, "content": export_plan(plan, export)}
         except (ExportUnsupportedError, SafetyViolationError) as exc:
-            return jsonify({"ok": False, "error": str(exc), "plan": plan.to_dict()}), 400
+            return jsonify({"ok": False, "error": safe_error_message(exc, context="remediation export"), "plan": plan.to_dict()}), 400
     return jsonify(out)
 
 @bp.route("/api/itsm/enrich", methods=["POST"])
@@ -224,7 +225,7 @@ def api_itsm_enrich():
             res = client.enrich_incident(payload)
             return jsonify({"ok": True, "dry_run": False, "system": "servicenow", "result": res})
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 502
+        return jsonify({"ok": False, "error": safe_error_message(exc, context="ITSM incident enrichment")}), 502
 
 @bp.route("/api/itsm/servicenow/sync", methods=["POST"])
 @require_role("operator", "itsm.servicenow.sync", _body_fields("dry_run", "instance_url"))
@@ -260,5 +261,5 @@ def api_servicenow_sync():
             dry_run=dry_run,
         )
     except (SourceError, ValueError) as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": safe_error_message(exc, context="ServiceNow sync")}), 400
     return jsonify(result.to_dict())

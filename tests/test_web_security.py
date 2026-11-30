@@ -123,7 +123,9 @@ def test_directory_source_pattern_cannot_escape_root(client, monkeypatch, tmp_pa
         "use_llm": False,
     })
     assert r.status_code == 400
-    assert "path components" in r.get_json()["error"]
+    # Since the CodeQL stack-trace-exposure fix, exception detail is logged
+    # server-side and the client gets a generic message.
+    assert r.get_json()["error"] == "Request failed — see server logs for details."
 
 
 # ──────────────────────────────────────────────────────────────────────────────

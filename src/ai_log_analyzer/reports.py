@@ -164,10 +164,19 @@ def to_html_site(result: dict, mermaid_diagram: str | None = None) -> str:
     findings = result.get("cross_device_findings") or []
     topo = result.get("topology") or {}
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    try:
+        score = int(result.get("site_score", result.get("score", 0)))
+    except (TypeError, ValueError):
+        score = 0
 
     findings_html = []
     for i, f in enumerate(findings, 1):
+        # Severity is interpolated unescaped into a class attribute and a
+        # <span> — pin it to the known set so a crafted analysis_result
+        # cannot break out of the attribute (py/reflective-xss).
         sev = (f.get("severity") or "low").lower()
+        if sev not in ("critical", "high", "medium", "low"):
+            sev = "low"
         affected = f.get("affected_devices") or []
         patches_html = ""
         for dev, cmds in (f.get("fix_per_device") or {}).items():
@@ -244,7 +253,7 @@ def to_html_site(result: dict, mermaid_diagram: str | None = None) -> str:
 </style></head><body>
 <h1>🧠 AI Network Analysis — {html.escape(site)}</h1>
 <p class="meta">Generated {timestamp} · LLM: {'on' if result.get('llm_powered') else 'rule-based'} · {len(findings)} findings</p>
-<div class="score">{result.get('site_score', result.get('score', 0))}/100</div>
+<div class="score">{score}/100</div>
 <p><b>Summary:</b> {html.escape(result.get('site_summary', result.get('summary', '')))}</p>
 {topo_html}
 {diagram_html}

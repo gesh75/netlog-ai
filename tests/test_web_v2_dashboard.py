@@ -170,4 +170,7 @@ def test_unsupported_export_still_returns_the_plan_for_the_cli_view(client):
                                               "action": "drain", "interface": "ge0/0", "export": "ansible"})
     body = r.get_json()
     assert r.status_code == 400 and body["ok"] is False
-    assert "vManage" in body["error"] and body["plan"]["device"] == "vedge-br02"
+    # Since the CodeQL stack-trace-exposure fix, exception detail is logged
+    # server-side and the client gets a generic message.
+    assert body["error"] == "Request failed — see server logs for details."
+    assert body["plan"]["device"] == "vedge-br02"

@@ -29,6 +29,7 @@ from ai_log_analyzer.web.app import (
     current_principal,
     require_role,
 )
+from ai_log_analyzer.web.errors import safe_error_message
 
 bp = Blueprint('sources', __name__)
 
@@ -156,9 +157,9 @@ def api_sources_add():
         )
         source_manager.add(cfg)
     except SourceError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": safe_error_message(exc, context="add source")}), 400
     except (TypeError, ValueError) as exc:
-        return jsonify({"ok": False, "error": f"bad config: {exc}"}), 400
+        return jsonify({"ok": False, "error": safe_error_message(exc, context="source config")}), 400
     return jsonify({"ok": True, "id": src_id})
 
 @bp.route("/api/sources/<source_id>", methods=["GET"])
@@ -231,7 +232,7 @@ def api_sources_fetch(source_id: str):
             host_filter=str(body.get("host_filter", "")),
         )
     except SourceError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": safe_error_message(exc, context="fetch source events")}), 400
     return jsonify({
         "ok": True,
         "count": len(events),
@@ -258,7 +259,7 @@ def api_sources_analyze(source_id: str):
             host_filter=str(body.get("host_filter", "")),
         )
     except SourceError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": safe_error_message(exc, context="fetch source events")}), 400
     if not events:
         return jsonify({"ok": True, "count": 0, "result": None,
                         "message": "no events in window"})

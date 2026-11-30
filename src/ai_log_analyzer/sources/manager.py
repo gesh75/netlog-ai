@@ -29,6 +29,12 @@ log = logging.getLogger(__name__)
 _ENV_PREFIX = "NETLOG_SOURCE_"
 
 
+def _log_safe(value: object) -> str:
+    """One-line log value: strip CR/LF so a crafted source id cannot forge
+    log lines (py/log-injection). Source ids come from API requests."""
+    return str(value).replace("\r", " ").replace("\n", " ")
+
+
 def _register_builtin_sources() -> None:
     """Import built-in connectors so they self-register on the shared registry."""
     from ai_log_analyzer.sources import (  # noqa: F401
@@ -64,7 +70,7 @@ class SourceManager:
             src = registry.create(config)
             self._sources[config.id] = src
             self._configs[config.id] = config
-            log.info("source %s (%s) %s", config.id, config.type, "replaced" if existing is not None else "added")
+            log.info("source %s (%s) %s", _log_safe(config.id), _log_safe(config.type), "replaced" if existing is not None else "added")
             _shutdown.register(self, "shutdown")   # flush buffered syslog lines on SIGTERM / exit
             return src
 
@@ -76,7 +82,7 @@ class SourceManager:
             try:
                 src.close()
             except Exception:
-                log.exception("error closing source %s", source_id)
+                log.exception("error closing source %s", _log_safe(source_id))
             return True
         return False
 
@@ -89,7 +95,7 @@ class SourceManager:
             try:
                 s.close()
             except Exception:
-                log.exception("error during shutdown of %s", s.name)
+                log.exception("error during shutdown of %s", _log_safe(s.name))
 
     # ── inspection ───────────────────────────────────────────────────────────
     def list_ids(self) -> list[str]:
@@ -182,7 +188,7 @@ class SourceManager:
                 self.add(cfg)
                 added.append(src_id)
             except Exception as exc:
-                log.warning("failed to add env-configured source %s: %s", src_id, exc)
+                log.warning("failed to add env-configured source %s: %s", _log_safe(src_id), exc)
         added.extend(self._load_solarwinds_native_env())
         return added
 

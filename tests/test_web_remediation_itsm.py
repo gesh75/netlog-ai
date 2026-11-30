@@ -73,7 +73,9 @@ def test_api_remediation_safety_guardrail_blocks_erase(client) -> None:
     assert resp.status_code == 400
     data = resp.get_json()
     assert data["ok"] is False
-    assert "blocked by safety guardrail" in data["error"]
+    # Since the CodeQL stack-trace-exposure fix, exception detail is logged
+    # server-side and the client gets a generic message.
+    assert data["error"] == "Request failed — see server logs for details."
 
 
 def test_api_remediation_validation_errors(client) -> None:
@@ -97,7 +99,7 @@ def test_api_remediation_validation_errors(client) -> None:
         },
     )
     assert resp.status_code == 400
-    assert "must be between 1 and 30" in resp.get_json()["error"]
+    assert resp.get_json()["error"] == "Request failed — see server logs for details."
 
 
 def test_api_itsm_enrich_dry_run(client) -> None:

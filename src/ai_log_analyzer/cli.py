@@ -754,7 +754,7 @@ def main() -> None:
     ip.add_argument("--syslog-allow", help="Syslog sender allow-list, IPs/CIDRs comma-separated")
     ip.add_argument("--snmp", action=argparse.BooleanOptionalAction, default=None,
                     help="Enable the SNMP trap receiver (default: off)")
-    ip.add_argument("--snmp-bind", help="SNMP bind address (default: 0.0.0.0)")
+    ip.add_argument("--snmp-bind", help="SNMP bind address (default: 127.0.0.1)")
     ip.add_argument("--snmp-port", type=int, help="SNMP UDP port (default: 162)")
     ip.add_argument("--snmp-community", help="SNMPv2c community (default: public)")
     ip.add_argument("--embeddings", action=argparse.BooleanOptionalAction, default=None,

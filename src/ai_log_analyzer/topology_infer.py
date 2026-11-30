@@ -104,8 +104,12 @@ _IFACE_BLOCK_EOS = re.compile(
 _IFACE_DESC_LINE = re.compile(r"^[ \t]+description\s+(?P<d>.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 # Nokia SRL: ``interface ethernet-1/1 { ... subinterface 0 { ipv4 { address 10.0.1.3/31 { } } } }``
 # Indented up to ~4 levels, address is on its own line with optional trailing brace.
+# The body is bounded to 8 KiB: an unbounded `.*?` before `^\s*}\s*$` makes
+# finditer quadratic on configs with many unclosed `interface ... {` blocks
+# (py/redos — 3.2s for a 155 KiB adversarial config). A real SRL interface
+# stanza is tens of lines; 8 KiB is far above any legitimate block.
 _IFACE_BLOCK_SRL = re.compile(
-    r"interface\s+(?P<iface>(?:ethernet-\d+(?:/\d+)+|system\d+|lo\d*|mgmt\d+))\s*\{(?P<body>.*?)^\s*\}\s*$",
+    r"interface\s+(?P<iface>(?:ethernet-\d+(?:/\d+)+|system\d+|lo\d*|mgmt\d+))\s*\{(?P<body>.{0,8192}?)^\s*\}\s*$",
     re.MULTILINE | re.DOTALL,
 )
 _SRL_IFACE_ADDR = re.compile(r"address\s+(?P<ip>\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})", re.IGNORECASE)

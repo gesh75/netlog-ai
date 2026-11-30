@@ -56,6 +56,7 @@ from ai_log_analyzer.device_triage import triage_from_manager  # noqa: F401
 from ai_log_analyzer.servicenow_sync import ServiceNowClient  # noqa: F401
 from ai_log_analyzer.sources import SourceError, registry
 from ai_log_analyzer.sources.manager import manager as source_manager
+from ai_log_analyzer.web.errors import safe_error_message
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -459,7 +460,8 @@ def _topology_from_body(body: dict) -> tuple[object | None, str | None]:
     try:
         return load_site_topology(SITES_DIR, site), None
     except ValueError as exc:
-        return None, str(exc)
+        # Exception text must not reach the client (see web/errors.py).
+        return None, safe_error_message(exc, context="load site topology")
 
 
 def _parse_frr_command(raw: str) -> list[str]:

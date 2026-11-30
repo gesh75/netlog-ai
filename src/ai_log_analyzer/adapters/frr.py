@@ -87,7 +87,28 @@ def frr_docker_logs(
     Raises:
         FileNotFoundError: docker CLI is not installed.
         subprocess.CalledProcessError: container does not exist or docker daemon is down.
+        ValueError: container name, tail, or since fails validation.
     """
+    # Validate before anything reaches the docker argv: `container` is
+    # caller-supplied (web API / CLI) and `is_docker_name` is the allowlist
+    # (defined below; resolved at call time). Without this, a crafted name
+    # such as "--privileged" or "x; rm -rf /" would reach `docker logs`.
+    if not is_docker_name(container):
+        raise ValueError(f"invalid docker container name: {container!r}")
+    if isinstance(tail, bool) or not isinstance(tail, int):
+        try:
+            tail = int(tail)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            raise ValueError(f"invalid docker logs tail: {tail!r}") from None
+    if not 1 <= tail <= 10_000:
+        raise ValueError(f"docker logs tail out of range (1-10000): {tail!r}")
+    if since is not None and (
+        not isinstance(since, str)
+        or not since
+        or since.startswith("-")
+        or any(c.isspace() or ord(c) < 32 for c in since)
+    ):
+        raise ValueError(f"invalid docker logs since value: {since!r}")
     if not shutil.which("docker"):
         raise FileNotFoundError("docker CLI not found in PATH")
 

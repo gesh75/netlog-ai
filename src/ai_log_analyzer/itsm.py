@@ -20,9 +20,23 @@ from typing import Any
 from ai_log_analyzer.remediation import RemediationPlan
 from ai_log_analyzer.sanitize import sanitize
 from ai_log_analyzer.sources import outbound as _outbound
-from ai_log_analyzer.sources.base import validate_outbound_url
+from ai_log_analyzer.sources.base import validate_api_path, validate_outbound_url
 
 _ATTACHMENT_CHARS = 6000   # Jira descriptions cap near 32 KB; leave room for the RCA card
+
+# Endpoints each ITSM client may call. Anything else (including a ticket key
+# or sys_id reflected back from the API) is rejected before the request is
+# built — the path allowlist is the second half of the SSRF defence, the
+# first half being validate_outbound_url on the host.
+_JIRA_PATHS = (
+    re.compile(r"/rest/api/2/search"),
+    re.compile(r"/rest/api/2/issue"),
+    re.compile(r"/rest/api/2/issue/[A-Z0-9]+-[0-9]+/comment"),
+)
+_SNOW_PATHS = (
+    re.compile(r"/api/now/table/incident"),
+    re.compile(r"/api/now/table/incident/[A-Za-z0-9_-]{1,64}"),
+)
 
 
 def _user_agent() -> str:
@@ -184,7 +198,12 @@ class JiraITSMClient:
         return cls(base_url=url, email=email, api_token=token, project_key=project)
 
     def _request(self, method: str, endpoint: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        validate_api_path(endpoint, _JIRA_PATHS)
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
+        # Re-validate the fully built URL at the request site: the base URL
+        # was checked in __init__, but the endpoint is assembled per call.
+        validate_outbound_url(url, allow_private=self.allow_private,
+                              require_https=True, resolve=False)
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {
             "Authorization": self._auth_header,
@@ -256,7 +275,13 @@ class ServiceNowITSMClient:
         self._auth_header = "Basic " + base64.b64encode(creds).decode("ascii")
 
     def _request(self, method: str, endpoint: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        validate_api_path(endpoint, _SNOW_PATHS)
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
+        # Re-validate the fully built URL at the request site: the base URL
+        # was checked in __init__, but the endpoint is assembled per call
+        # (including a sys_id reflected back from the API).
+        validate_outbound_url(url, allow_private=self.allow_private,
+                              require_https=True, resolve=False)
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {
             "Authorization": self._auth_header,

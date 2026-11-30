@@ -31,6 +31,7 @@ from ai_log_analyzer.web.app import (
     _scrub_analysis,
     require_role,
 )
+from ai_log_analyzer.web.errors import safe_error_message
 
 bp = Blueprint('analysis', __name__)
 
@@ -112,6 +113,15 @@ def api_analyze():
     elif source == "file":
         path = body.get("path", "")
         p = Path(path).expanduser() if path else None
+        if p is not None:
+            # Resolve once, up front, and use the resolved path everywhere
+            # below: the allow-check must judge the same path that is later
+            # opened, so a `..` or symlinked component cannot slip between
+            # the check and the read (py/path-injection).
+            try:
+                p = p.resolve()
+            except OSError:
+                return jsonify({"error": "Path could not be resolved"}), 400
         if p and not _path_allowed(p):
             return jsonify({
                 "error": "Path outside allowed roots "
@@ -129,7 +139,7 @@ def api_analyze():
             try:
                 files = _allowed_dir_files(p, pattern, recursive)
             except ValueError as exc:
-                return jsonify({"error": str(exc)}), 400
+                return jsonify({"error": safe_error_message(exc, context="allowed directory listing")}), 400
             if not files:
                 return jsonify({
                     "error": f"No files matching {pattern!r} in {path}",
@@ -156,7 +166,7 @@ def api_analyze():
         try:
             events = _events_from_registered_source(source, limit=tail)
         except SourceError as exc:
-            return jsonify({"error": str(exc)}), 400
+            return jsonify({"error": safe_error_message(exc, context="registered source fetch")}), 400
 
     # Empty check that works for lists and generators alike: pull the
     # first event, then chain it back in front of the stream.
@@ -199,6 +209,8 @@ def api_run():
         if result.ok:
             return jsonify(result.to_dict())
         proxy_error = result.error or "Command failed on network-tool (:5757)"
+        if proxy_error:
+            current_app.logger.warning("NetTool (:5757) rejected command for %s: %s", hostname, proxy_error)
         # SSH failed — fall through to docker exec if it's a lab container
 
     # docker-exec fallback for FRR lab containers (off when DOCKER_EXEC_FALLBACK=false,
@@ -207,7 +219,7 @@ def api_run():
         try:
             container_cmd = _parse_frr_command(command)
         except BadCommand as exc:
-            return jsonify({"error": str(exc)}), 400
+            return jsonify({"error": safe_error_message(exc, context="FRR command parse")}), 400
         result = network_tool.container_run(hostname, container_cmd)
         d = result.to_dict()
         d["transport"] = "docker-exec"
@@ -215,7 +227,7 @@ def api_run():
 
     if proxy_error:
         return jsonify({
-            "error": f"NetTool (:5757) rejected command for {hostname}: {proxy_error}",
+            "error": f"NetTool (:5757) rejected command for {hostname}",
             "hint": "Verify the target hostname is registered in NetTool (:5757) and the command matches the device OS.",
         }), 502
 
