@@ -58,7 +58,9 @@ jobs:
       # 2 points: the floor stops silent erosion, it does not demand growth.
       - name: Test
         run: pytest -p no:warnings --tb=short --cov=ai_log_analyzer --cov-report=term-missing:skip-covered --cov-fail-under=81
-      # Blocking: pip-audit --strict fails on any known vulnerability.
+      # Blocking: pip-audit exits 1 on any known vulnerability. --strict is
+      # omitted because pip-audit 2.10+ treats --skip-editable packages as
+      # strict errors (failing on editable netlog-ai itself).
       # pip itself is upgraded first so the runner's own pip version
       # (12 findings on pip 24.0, none in project deps) cannot turn
       # unrelated PRs red. A genuinely vulnerable dependency must be fixed
@@ -68,7 +70,7 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install pip-audit
-          pip-audit --skip-editable --strict
+          pip-audit --skip-editable
 
   a11y:
     # WCAG-AA audit of the dashboard (scripts/audit-a11y.cjs): boots the
