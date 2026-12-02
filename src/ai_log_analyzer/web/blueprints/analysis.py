@@ -8,7 +8,6 @@ keep working.
 from __future__ import annotations
 
 import itertools
-import os
 import time
 from pathlib import Path
 
@@ -114,17 +113,17 @@ def api_analyze():
         raw_path = body.get("path", "")
         if not raw_path:
             return jsonify({"error": f"Path not found: {raw_path}"}), 404
-        resolved_str = os.path.normpath(os.path.realpath(os.path.expanduser(raw_path)))
-        roots = [os.path.normpath(os.path.realpath(str(r))) for r in web_app.FILE_ROOTS]
-        if not any(
-            resolved_str == root or resolved_str.startswith(root + os.sep)
-            for root in roots
-        ) or not _path_allowed(Path(resolved_str)):
+        if str(raw_path).startswith("~"):
             return jsonify({
                 "error": "Path outside allowed roots "
                          "(set AI_LOG_ANALYZER_FILE_ROOTS to extend)",
             }), 403
-        p = Path(resolved_str)
+        p = Path(raw_path)
+        if not _path_allowed(p):
+            return jsonify({
+                "error": "Path outside allowed roots "
+                         "(set AI_LOG_ANALYZER_FILE_ROOTS to extend)",
+            }), 403
         if not p.exists():
             return jsonify({"error": f"Path not found: {raw_path}"}), 404
         from ai_log_analyzer.adapters.file import parse_file

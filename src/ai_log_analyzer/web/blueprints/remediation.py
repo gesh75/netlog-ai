@@ -223,8 +223,6 @@ def api_itsm_enrich():
             client = ServiceNowITSMClient(instance_url, user, pwd)
             res = client.enrich_incident(payload)
             return jsonify({"ok": True, "dry_run": False, "system": "servicenow", "result": res})
-    except (SourceError, ValueError) as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 502
     except Exception:
         current_app.logger.exception("ITSM enrichment failed")
         return jsonify({"ok": False, "error": "ITSM enrichment failed"}), 502

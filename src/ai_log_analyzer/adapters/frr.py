@@ -173,7 +173,7 @@ def authorize_lab_containers(requested: list[str] | None) -> tuple[list[str], li
     Non-string, empty, or flag-like values are rejected (never coerced).
     """
     inventory = list_lab_containers()
-    allow = set(inventory)
+    canon = {n: n for n in inventory}
     if not requested:
         return inventory, []
     names: list[str] = []
@@ -181,8 +181,8 @@ def authorize_lab_containers(requested: list[str] | None) -> tuple[list[str], li
     for c in requested:
         # Exact inventory name only. Do not coerce ints/bools via str() —
         # a non-string must never become an authorized docker target.
-        if not isinstance(c, str) or not c or c not in allow:
+        if not isinstance(c, str) or not c or c not in canon:
             rejected.append(c if isinstance(c, str) else repr(c))
         else:
-            names.append(c)
+            names.append(canon[c])
     return names, rejected
