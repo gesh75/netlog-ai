@@ -8,6 +8,7 @@ keep working.
 from __future__ import annotations
 
 import itertools
+import os
 import time
 from pathlib import Path
 
@@ -110,15 +111,22 @@ def api_analyze():
         events = list(parse_lines(text.splitlines(), default_host=host))
 
     elif source == "file":
-        path = body.get("path", "")
-        p = Path(path).expanduser() if path else None
-        if p and not _path_allowed(p):
+        raw_path = body.get("path", "")
+        if not raw_path:
+            return jsonify({"error": f"Path not found: {raw_path}"}), 404
+        resolved_str = os.path.normpath(os.path.realpath(os.path.expanduser(raw_path)))
+        roots = [os.path.normpath(os.path.realpath(str(r))) for r in web_app.FILE_ROOTS]
+        if not any(
+            resolved_str == root or resolved_str.startswith(root + os.sep)
+            for root in roots
+        ) or not _path_allowed(Path(resolved_str)):
             return jsonify({
                 "error": "Path outside allowed roots "
                          "(set AI_LOG_ANALYZER_FILE_ROOTS to extend)",
             }), 403
-        if not p or not p.exists():
-            return jsonify({"error": f"Path not found: {path}"}), 404
+        p = Path(resolved_str)
+        if not p.exists():
+            return jsonify({"error": f"Path not found: {raw_path}"}), 404
         from ai_log_analyzer.adapters.file import parse_file
         if p.is_dir():
             # Directory scan. Walk recursively for *.log files (overridable
@@ -132,7 +140,7 @@ def api_analyze():
                 return jsonify({"error": str(exc)}), 400
             if not files:
                 return jsonify({
-                    "error": f"No files matching {pattern!r} in {path}",
+                    "error": f"No files matching {pattern!r} in {raw_path}",
                 }), 404
             # Generator — analyze() streams it in bounded memory
             events = itertools.chain.from_iterable(parse_file(f) for f in files)
@@ -149,7 +157,7 @@ def api_analyze():
             # Generator — analyze() streams it in bounded memory
             events = parse_file(p)
         else:
-            return jsonify({"error": f"Path is neither file nor dir: {path}"}), 400
+            return jsonify({"error": f"Path is neither file nor dir: {raw_path}"}), 400
 
     else:
         # Registered LogSource kind or id (kibana, splunk, solarwinds, …).

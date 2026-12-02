@@ -112,7 +112,7 @@ _SRL_IFACE_ADDR = re.compile(r"address\s+(?P<ip>\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})
 _SRL_IFACE_DESC = re.compile(r"description\s+\"?(?P<d>[^\"\n;{}]+)\"?", re.IGNORECASE)
 # FRR: `vrf NAME\n vni 50001\nexit-vrf` — captures L3 VNIs tied to a tenant VRF.
 _FRR_VRF_VNI = re.compile(
-    r"^vrf\s+(?P<vrf>\S+)\s*\n(?P<body>(?:\s+[^\n]*\n)+?)exit-vrf",
+    r"^vrf[ \t]+(?P<vrf>\S+)[ \t]*\n(?P<body>(?:[ \t]+[^\n]*\n)+?)exit-vrf",
     re.MULTILINE,
 )
 _FRR_ADVERTISE_ALL_VNI = re.compile(r"\badvertise-all-vni\b", re.IGNORECASE)

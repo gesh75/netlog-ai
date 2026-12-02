@@ -184,7 +184,12 @@ class JiraITSMClient:
         return cls(base_url=url, email=email, api_token=token, project_key=project)
 
     def _request(self, method: str, endpoint: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        url = f"{self.base_url}/{endpoint.lstrip('/')}"
+        url = validate_outbound_url(
+            f"{self.base_url}/{endpoint.lstrip('/')}",
+            allow_private=self.allow_private,
+            require_https=True,
+            resolve=False,
+        )
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {
             "Authorization": self._auth_header,
@@ -213,12 +218,15 @@ class JiraITSMClient:
         """Update existing open Jira ticket if fingerprint matches, otherwise create a new issue."""
         existing_key = self.find_open_issue_by_fingerprint(payload.fingerprint)
         if existing_key:
+            safe_key = str(existing_key)
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", safe_key):
+                raise ValueError(f"invalid Jira issue key: {existing_key!r}")
             self._request(
                 "POST",
-                f"/rest/api/2/issue/{existing_key}/comment",
+                f"/rest/api/2/issue/{safe_key}/comment",
                 {"body": _clean(payload.to_markdown_body())},
             )
-            return {"action": "updated", "issue_key": existing_key, "fingerprint": payload.fingerprint}
+            return {"action": "updated", "issue_key": safe_key, "fingerprint": payload.fingerprint}
 
         fields = payload.to_jira_issue_fields(self.project_key)
         fields["summary"] = _clean(fields["summary"])[:255]
@@ -256,7 +264,12 @@ class ServiceNowITSMClient:
         self._auth_header = "Basic " + base64.b64encode(creds).decode("ascii")
 
     def _request(self, method: str, endpoint: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        url = f"{self.base_url}/{endpoint.lstrip('/')}"
+        url = validate_outbound_url(
+            f"{self.base_url}/{endpoint.lstrip('/')}",
+            allow_private=self.allow_private,
+            require_https=True,
+            resolve=False,
+        )
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {
             "Authorization": self._auth_header,
@@ -280,7 +293,9 @@ class ServiceNowITSMClient:
         """Append work_notes to active ServiceNow incident or create a new record."""
         existing = self.find_active_incident(payload.fingerprint)
         if existing and existing.get("sys_id"):
-            sys_id = existing["sys_id"]
+            sys_id = str(existing["sys_id"])
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", sys_id):
+                raise ValueError(f"invalid ServiceNow sys_id: {sys_id!r}")
             self._request(
                 "PATCH",
                 f"/api/now/table/incident/{sys_id}",

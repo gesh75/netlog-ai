@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 import ai_log_analyzer.web.app as web_app
 from ai_log_analyzer.deep_report import run_deep_report
@@ -223,8 +223,11 @@ def api_itsm_enrich():
             client = ServiceNowITSMClient(instance_url, user, pwd)
             res = client.enrich_incident(payload)
             return jsonify({"ok": True, "dry_run": False, "system": "servicenow", "result": res})
-    except Exception as exc:
+    except (SourceError, ValueError) as exc:
         return jsonify({"ok": False, "error": str(exc)}), 502
+    except Exception:
+        current_app.logger.exception("ITSM enrichment failed")
+        return jsonify({"ok": False, "error": "ITSM enrichment failed"}), 502
 
 @bp.route("/api/itsm/servicenow/sync", methods=["POST"])
 @require_role("operator", "itsm.servicenow.sync", _body_fields("dry_run", "instance_url"))

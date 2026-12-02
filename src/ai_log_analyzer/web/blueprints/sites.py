@@ -7,7 +7,7 @@ keep working.
 """
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 
 import ai_log_analyzer.web.app as web_app
 from ai_log_analyzer import compliance as comp_engine
@@ -160,7 +160,10 @@ def api_sitedoc(site_id: str):
             include_compliance=include_compliance,
             use_llm_summary=use_llm,
         )
-        return text, 200, {"content-type": "text/markdown; charset=utf-8"}
+        return Response(
+            text, status=200, mimetype="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename={safe}-site-doc.md"},
+        )
 
     if fmt == "html":
         html_text = site_doc.render_site_doc_html(
@@ -185,7 +188,6 @@ def api_sitedoc(site_id: str):
                 "hint": ("Install weasyprint or wkhtmltopdf, or fetch ?format=html "
                          "and print from your browser."),
             }), 503
-        from flask import Response
         return Response(
             pdf_bytes, mimetype="application/pdf",
             headers={"Content-Disposition": f"attachment; filename={safe}-site-doc.pdf"},
@@ -249,10 +251,16 @@ def api_runbook():
         return jsonify({"error": "finding object required"}), 400
     if fmt == "ansible":
         text = runbook.to_ansible_playbook(finding, hostnames, platform_hint=platform)
-        return text, 200, {"content-type": "text/yaml; charset=utf-8"}
+        return Response(
+            text, status=200, mimetype="text/plain; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=remediation.yml"},
+        )
     if fmt in ("python", "netmiko"):
         text = runbook.to_netmiko_script(finding, hostnames, platform_hint=platform)
-        return text, 200, {"content-type": "text/x-python; charset=utf-8"}
+        return Response(
+            text, status=200, mimetype="text/plain; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=remediation.py"},
+        )
     return jsonify({"error": f"unknown format: {fmt}"}), 400
 
 # ── Reports: Markdown / HTML / CSV / PDF ──────────────────────────────
@@ -264,27 +272,39 @@ def api_report(site_id: str):
     result = body.get("analysis_result")
     if not result:
         return jsonify({"error": "analysis_result body required — POST a previous /api/optimize/site response"}), 400
+    safe = "".join(c for c in (site_id or "") if c.isalnum() or c in "-_").lower()
 
     if fmt in ("md", "markdown"):
         text = reports.to_markdown_site(result) if "cross_device_findings" in result else reports.to_markdown_optimize(result)
-        return text, 200, {"content-type": "text/markdown; charset=utf-8"}
+        return Response(
+            text, status=200, mimetype="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename={safe or 'report'}-report.md"},
+        )
     if fmt == "csv":
         return reports.to_csv_findings(result), 200, {"content-type": "text/csv; charset=utf-8"}
     if fmt == "html":
         # Embed Mermaid diagram if a site_id is provided
         mermaid = None
-        if site_id:
-            safe = "".join(c for c in site_id if c.isalnum() or c in "-_").lower()
+        if safe:
             devs, _ = _load_site_devices(safe)
             if devs:
                 topo = topo_mod.build_topology(safe.upper(), devs)
                 topo_mod.overlay_findings(topo, result.get("cross_device_findings", []))
                 mermaid = topo_mod.to_mermaid(topo)
-        return reports.to_html_site(result, mermaid_diagram=mermaid), 200, {"content-type": "text/html; charset=utf-8"}
+        html_out = reports.to_html_site(result, mermaid_diagram=mermaid)
+        return Response(
+            html_out, status=200, mimetype="text/html; charset=utf-8",
+            headers={
+                "Content-Security-Policy": (
+                    "default-src 'none'; style-src 'unsafe-inline'; "
+                    "script-src https://cdn.jsdelivr.net/npm/mermaid@10.9.3/dist/mermaid.min.js 'unsafe-inline'; "
+                    "img-src data:"
+                ),
+            },
+        )
     if fmt == "pdf":
         mermaid = None
-        if site_id:
-            safe = "".join(c for c in site_id if c.isalnum() or c in "-_").lower()
+        if safe:
             devs, _ = _load_site_devices(safe)
             if devs:
                 topo = topo_mod.build_topology(safe.upper(), devs)
@@ -295,9 +315,8 @@ def api_report(site_id: str):
         if not pdf_bytes:
             return jsonify({"error": "No PDF backend found",
                             "hint": "Install weasyprint (pip install weasyprint) or wkhtmltopdf, or use the HTML format and print from your browser."}), 503
-        from flask import Response
         return Response(pdf_bytes, mimetype="application/pdf",
-                        headers={"Content-Disposition": f"attachment; filename={site_id}-report.pdf"})
+                        headers={"Content-Disposition": f"attachment; filename={safe or 'report'}-report.pdf"})
     return jsonify({"error": f"unknown format: {fmt}"}), 400
 
 @bp.route("/api/optimize/site", methods=["POST"])

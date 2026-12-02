@@ -71,7 +71,7 @@ from ai_log_analyzer.sources.syslog import (
 
 log = logging.getLogger(__name__)
 
-_DEFAULT_BIND = "0.0.0.0"
+_DEFAULT_BIND = "127.0.0.1"
 _DEFAULT_PORT = 162
 _DEFAULT_COMMUNITY = "public"
 _DEFAULT_BUFFER_SIZE = 50_000  # lines kept (memory ring or spool rows per source)

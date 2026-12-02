@@ -43,6 +43,10 @@ def _register_builtin_sources() -> None:
     )
 
 
+def _safe_log_id(value: str) -> str:
+    return str(value).replace("\r", "\\r").replace("\n", "\\n")
+
+
 class SourceManager:
     """Holds live `LogSource` instances keyed by source id."""
 
@@ -64,7 +68,7 @@ class SourceManager:
             src = registry.create(config)
             self._sources[config.id] = src
             self._configs[config.id] = config
-            log.info("source %s (%s) %s", config.id, config.type, "replaced" if existing is not None else "added")
+            log.info("source %s (%s) %s", _safe_log_id(config.id), _safe_log_id(config.type), "replaced" if existing is not None else "added")
             _shutdown.register(self, "shutdown")   # flush buffered syslog lines on SIGTERM / exit
             return src
 
@@ -76,7 +80,7 @@ class SourceManager:
             try:
                 src.close()
             except Exception:
-                log.exception("error closing source %s", source_id)
+                log.exception("error closing source %s", _safe_log_id(source_id))
             return True
         return False
 
@@ -89,7 +93,7 @@ class SourceManager:
             try:
                 s.close()
             except Exception:
-                log.exception("error during shutdown of %s", s.name)
+                log.exception("error during shutdown of %s", _safe_log_id(s.name))
 
     # ── inspection ───────────────────────────────────────────────────────────
     def list_ids(self) -> list[str]:

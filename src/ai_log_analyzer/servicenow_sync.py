@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -247,6 +248,8 @@ class ServiceNowClient:
         rows = found.get("result") if isinstance(found.get("result"), list) else []
         if rows and isinstance(rows[0], dict) and rows[0].get("sys_id"):
             sys_id = str(rows[0]["sys_id"])
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", sys_id):
+                raise SourceError(f"invalid ServiceNow sys_id: {sys_id!r}")
             updated = self._request(
                 "PATCH",
                 f"/api/now/table/incident/{sys_id}",
@@ -289,6 +292,7 @@ class ServiceNowClient:
         if params:
             url = url + "?" + urllib.parse.urlencode(params)
         self._check_credential_binding()
+        url = validate_outbound_url(url, allow_private=self.allow_private, require_https=True, resolve=False)
         data = None if body is None else json.dumps(body).encode("utf-8")
         headers = {
             "Accept": "application/json",

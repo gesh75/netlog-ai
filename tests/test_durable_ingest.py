@@ -319,6 +319,7 @@ def test_tls_syslog_rfc5425(tmp_path):
     try:
         # Full verification: the test cert is the trust anchor and carries an IP SAN.
         ctx = ssl.create_default_context(cafile=str(cert))
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         with socket.create_connection(("127.0.0.1", port)) as raw, \
                 ctx.wrap_socket(raw, server_hostname="127.0.0.1") as tls:
             tls.sendall(_octet(b"<13>Oct 20 10:00:00 fw1 app: over tls"))

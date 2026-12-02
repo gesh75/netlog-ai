@@ -168,6 +168,7 @@ def to_html_site(result: dict, mermaid_diagram: str | None = None) -> str:
     findings_html = []
     for i, f in enumerate(findings, 1):
         sev = (f.get("severity") or "low").lower()
+        sev_cls = "".join(c for c in sev if c.isalnum() or c == "-") or "low"
         affected = f.get("affected_devices") or []
         patches_html = ""
         for dev, cmds in (f.get("fix_per_device") or {}).items():
@@ -177,9 +178,9 @@ def to_html_site(result: dict, mermaid_diagram: str | None = None) -> str:
         if f.get("verify_cli"):
             verify_html = f'<h4>Verify</h4><pre>{html.escape(chr(10).join(f["verify_cli"]))}</pre>'
         findings_html.append(f"""
-<div class="finding sev-{sev}">
+<div class="finding sev-{sev_cls}">
   <div class="finding-head">
-    <span class="sev-pill sev-{sev}">{sev.upper()}</span>
+    <span class="sev-pill sev-{sev_cls}">{html.escape(sev.upper())}</span>
     <strong>{html.escape(f.get('title', ''))}</strong>
     <span class="cat">{html.escape(f.get('category', ''))}</span>
   </div>
@@ -244,7 +245,7 @@ def to_html_site(result: dict, mermaid_diagram: str | None = None) -> str:
 </style></head><body>
 <h1>🧠 AI Network Analysis — {html.escape(site)}</h1>
 <p class="meta">Generated {timestamp} · LLM: {'on' if result.get('llm_powered') else 'rule-based'} · {len(findings)} findings</p>
-<div class="score">{result.get('site_score', result.get('score', 0))}/100</div>
+<div class="score">{html.escape(str(result.get('site_score', result.get('score', 0))))}/100</div>
 <p><b>Summary:</b> {html.escape(result.get('site_summary', result.get('summary', '')))}</p>
 {topo_html}
 {diagram_html}

@@ -536,8 +536,8 @@ def add_custom_rules(rules: list[dict]) -> tuple[int, list[str]]:
             continue
         try:
             compiled = regex.compile(pattern, regex.IGNORECASE)
-        except regex.error as exc:
-            errors.append(f"rule {i}: bad regex: {exc}")
+        except regex.error:
+            errors.append(f"rule {i}: invalid regular expression")
             continue
         _CUSTOM_RULES.append((compiled, severity, category, description))
         added += 1

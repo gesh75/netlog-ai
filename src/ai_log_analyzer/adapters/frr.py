@@ -90,17 +90,24 @@ def frr_docker_logs(
     """
     if not shutil.which("docker"):
         raise FileNotFoundError("docker CLI not found in PATH")
+    if not is_docker_name(container):
+        raise ValueError(f"invalid docker container name: {container!r}")
 
-    cmd = ["docker", "logs", "--tail", str(tail)]
+    safe_container = "".join(ch for ch in container if ch.isalnum() or ch in "_.-")
+    safe_tail = str(max(1, int(tail)))
+    cmd = ["docker", "logs", "--tail", safe_tail]
     if since:
-        cmd.extend(["--since", since])
-    cmd.append(container)
+        if not re.fullmatch(r"[A-Za-z0-9:.T+-]+", since):
+            raise ValueError(f"invalid since filter: {since!r}")
+        safe_since = "".join(ch for ch in since if ch.isalnum() or ch in ":.T+-")
+        cmd.extend(["--since", safe_since])
+    cmd.append(safe_container)
 
     proc = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=30)
     # FRR writes to stderr by default
     raw = (proc.stdout or "") + "\n" + (proc.stderr or "")
     for line in raw.splitlines():
-        ev = parse_frr_line(line, hostname=container)
+        ev = parse_frr_line(line, hostname=safe_container)
         if ev:
             yield ev
 
