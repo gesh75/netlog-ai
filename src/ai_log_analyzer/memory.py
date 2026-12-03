@@ -136,11 +136,25 @@ class IncidentStore:
         devices: set[str] = set()
         for r in matches:
             devices.update(r.get("devices") or [])
-        return {
+        out: dict[str, Any] = {
             "count": len(matches),
             "last_seen": max(r.get("generated_at", "") for r in matches),
             "devices": sorted(devices)[:10],
         }
+        resolved = [r for r in matches if (r.get("resolution") or "").strip()]
+        if resolved:
+            latest = max(resolved, key=lambda r: (r.get("resolved_at", ""), r.get("generated_at", "")))
+            res_text = str(latest.get("resolution") or "").strip()
+            ticket = str(latest.get("ticket_id") or "").strip()
+            out["last_resolution"] = res_text
+            out["last_resolved_at"] = str(latest.get("resolved_at") or "")
+            out["confirmed_count"] = len(resolved)
+            if ticket:
+                out["last_ticket_id"] = ticket
+            times_word = "time" if len(matches) == 1 else "times"
+            suffix = f" ({ticket})" if ticket and ticket not in res_text else ""
+            out["banner"] = f"Previously seen {len(matches)} {times_word} — last resolved via {res_text}{suffix}"
+        return out
 
     def repeats(self, *, now: datetime, days: int = 7) -> list[dict]:
         """Host + category pairs seen at least twice inside ``days``.
@@ -400,3 +414,95 @@ def annotate_and_record(result_dict_items: list[dict], generated_at: str) -> Non
         store.record(result_dict_items, generated_at)
     except Exception:
         logger.exception("could not persist incident store")
+
+
+_FEEDBACK_TYPES = frozenset({"confirmed_rca", "false_positive", "known_noise"})
+
+
+def submit_engineer_feedback(
+    *,
+    feedback_type: str,
+    description: str = "",
+    inc_id: str = "",
+    resolution_note: str = "",
+    ticket_id: str = "",
+    devices: list[str] | None = None,
+    category: str = "",
+    severity: str = "medium",
+    actor: str = "operator",
+    create_suppression: bool = False,
+    store: IncidentStore | None = None,
+) -> dict[str, Any]:
+    """Record engineer triage feedback, update incident memory, and optionally suppress noise."""
+    from ai_log_analyzer.suppression import add_noise_suppression
+
+    ftype = (feedback_type or "").strip().lower()
+    if ftype not in _FEEDBACK_TYPES:
+        raise ValueError(f"feedback_type must be one of {sorted(_FEEDBACK_TYPES)}")
+
+    target_store = store if store is not None else get_store()
+    note = (resolution_note or "").strip()[:1800]
+    ticket = (ticket_id or "").strip()[:64]
+    desc = (description or "").strip()
+    devs = [str(d).strip() for d in (devices or []) if str(d).strip()]
+
+    resolved_rec: dict[str, Any] | None = None
+    if target_store is not None:
+        if inc_id:
+            existing = target_store.get(inc_id)
+            if existing is not None:
+                if not desc:
+                    desc = str(existing.get("description") or "")
+                if not devs:
+                    devs = list(existing.get("devices") or [])
+                if not category:
+                    category = str(existing.get("category") or "")
+        if ftype == "confirmed_rca":
+            full_note = note or "Confirmed root cause"
+            if ticket and ticket not in full_note:
+                full_note = f"{full_note} ({ticket})"
+            if inc_id:
+                resolved_rec = target_store.resolve(inc_id, full_note, resolved_by=actor)
+            if resolved_rec is None and desc:
+                stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                target_store.record(
+                    [{
+                        "description": desc,
+                        "severity": severity or "medium",
+                        "category": category or "general",
+                        "devices": devs,
+                        "count": 1,
+                        "sample_messages": [],
+                    }],
+                    stamp,
+                )
+                recs = target_store.records()
+                if recs:
+                    newest_id = recs[-1]["incident_id"]
+                    resolved_rec = target_store.resolve(newest_id, full_note, resolved_by=actor)
+
+    suppression_rule = None
+    if create_suppression and ftype in ("false_positive", "known_noise") and desc:
+        rule = add_noise_suppression(
+            desc,
+            category=category,
+            devices=devs,
+            reason=note or f"Marked {ftype} by {actor}",
+            ticket_id=ticket,
+            created_by=actor,
+        )
+        suppression_rule = rule.to_dict() if rule is not None else None
+
+    recurrence = target_store.recurrence(desc) if (target_store is not None and desc) else None
+    return {
+        "ok": True,
+        "feedback_type": ftype,
+        "description": desc,
+        "ticket_id": ticket,
+        "resolution_note": note,
+        "devices": devs,
+        "incident": resolved_rec,
+        "recurrence": recurrence,
+        "suppression_rule": suppression_rule,
+    }
+

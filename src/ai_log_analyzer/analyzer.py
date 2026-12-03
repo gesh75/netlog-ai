@@ -168,6 +168,8 @@ class AnalysisResult:
     bgp_anomalies: dict = field(default_factory=dict)
     entity_correlation: dict = field(default_factory=dict)
     suppression: dict = field(default_factory=dict)
+    verification_packs: list = field(default_factory=list)
+    maintenance: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -196,6 +198,8 @@ class AnalysisResult:
             "bgp_anomalies": self.bgp_anomalies,
             "entity_correlation": self.entity_correlation,
             "suppression": self.suppression,
+            "verification_packs": self.verification_packs,
+            "maintenance": self.maintenance,
         }
 
 
@@ -912,6 +916,7 @@ def analyze(
     evpn_causal: bool | None = None,
     site_manifest: dict | None = None,
     rag_index: rag.RagIndex | None = None,
+    maintenance_windows: list[Any] | None = None,
 ) -> AnalysisResult:
     """End-to-end pipeline: classify → action items → score → executive summary.
 
@@ -942,6 +947,7 @@ def analyze(
             evpn_causal=evpn_causal,
             site_manifest=site_manifest,
             rag_index=rag_index,
+            maintenance_windows=maintenance_windows,
         )
     finally:
         reset_dedup_enabled(token)
@@ -954,13 +960,22 @@ def _analyze_inner(
     evpn_causal: bool | None = None,
     site_manifest: dict | None = None,
     rag_index: rag.RagIndex | None = None,
+    maintenance_windows: list[Any] | None = None,
 ) -> AnalysisResult:
+    from ai_log_analyzer.maintenance import apply_maintenance_windows, load_active_windows
     from ai_log_analyzer.memory import get_store
+    from ai_log_analyzer.suppression import is_noise_suppressed
+    from ai_log_analyzer.verify_pack import build_packs_for_analysis
 
     if is_dedup_enabled():
         events = _dedup_events(events)
+    active_windows = maintenance_windows if maintenance_windows is not None else load_active_windows()
+    classified_stream: Iterable[ClassifiedEvent] = iter_classify(events)
+    maint_summary: dict[str, Any] = {"matched_events": 0, "windows_matched": [], "tickets": []}
+    if active_windows:
+        classified_stream, maint_summary = apply_maintenance_windows(classified_stream, active_windows)
     top_events, sev_counts, cat_counts, groups, by_host, miner, tracker, config_events, extras = (
-        _aggregate_stream_ex(iter_classify(events))
+        _aggregate_stream_ex(classified_stream)
     )
     entity_report = extras["entities"].report()
     suppression = suppress_alerts(extras["corr_pool"], load_topology(site_manifest))
@@ -1052,6 +1067,14 @@ def _analyze_inner(
         if want_evpn else {}
     )
 
+    for item in action_items:
+        if not item.suppressed_by:
+            noise_rule = is_noise_suppressed(item.description, devices=item.devices)
+            if noise_rule is not None:
+                item.suppressed_by = noise_rule.rule_id
+
+    verify_packs = build_packs_for_analysis([a.to_dict() for a in action_items], top_events)
+
     result = AnalysisResult(
         score=score, grade=grade, grade_label=grade_label,
         severity_counts=sev_counts, category_counts=cat_counts,
@@ -1073,6 +1096,8 @@ def _analyze_inner(
         bgp_anomalies=extras["bgp"].report(entity_report.values()),
         entity_correlation=entity_corr,
         suppression=suppression,
+        verification_packs=verify_packs,
+        maintenance=maint_summary,
     )
     result.handoff = incident_handoff(result.to_dict())
     return result

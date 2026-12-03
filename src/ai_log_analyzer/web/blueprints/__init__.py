@@ -7,6 +7,7 @@ from ai_log_analyzer.web.blueprints import (
     core,
     incidents,
     llm,
+    netops_v2,
     otlp,
     rag,
     remediation,
@@ -15,4 +16,4 @@ from ai_log_analyzer.web.blueprints import (
     triage,
 )
 
-__all__ = ['admin', 'analysis', 'auth', 'chatops', 'core', 'incidents', 'llm', 'otlp', 'rag', 'remediation', 'sites', 'sources', 'triage']
+__all__ = ['admin', 'analysis', 'auth', 'chatops', 'core', 'incidents', 'llm', 'netops_v2', 'otlp', 'rag', 'remediation', 'sites', 'sources', 'triage']

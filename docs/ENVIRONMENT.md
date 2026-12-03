@@ -172,6 +172,8 @@ tokenization) are shared across workers through the state DB, API keys never are
 | `NETLOG_BATFISH_URL` | unset | Optional Batfish dry-run validation URL used by `PreChangeValidator` (SSRF-validated). |
 | `NETLOG_SANITIZE_PREFIX_PRESERVING` | `0` | Opt-in flag (`1`/`true`) enabling Crypto-PAn-style keyed prefix-preserving IPv4 pseudonymization in `sanitize.py` and `sanitize_vault.py` so IPs in the same `/16` or `/24` stay in the same anonymized subnet (reversible via `SanitizeVault.detokenize()`). |
 | `NETLOG_DELIVERY_QUEUE_DB` | unset | Optional SQLite WAL database path for the outbound delivery retry/DLQ queue (`delivery_queue.py`); falls back to `AI_LOG_ANALYZER_STATE_DB` when unset. |
+| `NETLOG_MAINTENANCE_FILE` | unset | Optional JSON file path storing structured maintenance windows (`maintenance.py`); events inside an active matching window are tagged `planned_maintenance=true` and demoted from high-severity escalation. |
+| `NETLOG_SUPPRESSION_RULES_FILE` | unset | Optional JSON file path storing engineer-confirmed scoped noise suppression rules (`suppression.py`) created from `false_positive` / `known_noise` feedback. |
 
 ## Log sources
 

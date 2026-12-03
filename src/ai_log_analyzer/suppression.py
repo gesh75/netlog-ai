@@ -449,3 +449,172 @@ def suppress_alerts(
 def suppressed_entity_map(result: Mapping[str, Any]) -> dict[tuple[str, str, str], str]:
     """entity key → root id, from a ``suppress_alerts`` result."""
     return {tuple(item["entity"]): item["root"] for item in result.get("suppressed_entities", [])}
+
+
+# ── Engineer-confirmed scoped noise suppression rules ────────────────────────
+
+@dataclass(frozen=True)
+class NoiseSuppressionRule:
+    rule_id: str
+    description: str
+    category: str = ""
+    devices: tuple[str, ...] = ()
+    reason: str = ""
+    ticket_id: str = ""
+    created_by: str = ""
+    created_at: str = ""
+    expires_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rule_id": self.rule_id,
+            "description": self.description,
+            "category": self.category,
+            "devices": list(self.devices),
+            "reason": self.reason,
+            "ticket_id": self.ticket_id,
+            "created_by": self.created_by,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> NoiseSuppressionRule:
+        desc = str(data.get("description") or "").strip()
+        if not desc:
+            raise ValueError("description is required for a noise suppression rule")
+        devs = tuple(str(d).strip() for d in (data.get("devices") or ()) if str(d).strip())
+        rid = str(data.get("rule_id") or "").strip()
+        if not rid:
+            rid = "SUP-" + hashlib.sha1(f"{desc}|{','.join(devs)}".encode()).hexdigest()[:8].upper()
+        return cls(
+            rule_id=rid,
+            description=desc,
+            category=str(data.get("category") or "").strip(),
+            devices=devs,
+            reason=str(data.get("reason") or "").strip()[:500],
+            ticket_id=str(data.get("ticket_id") or "").strip()[:64],
+            created_by=str(data.get("created_by") or "").strip()[:120],
+            created_at=str(data.get("created_at") or ""),
+            expires_at=str(data.get("expires_at") or ""),
+        )
+
+
+class NoiseSuppressionStore:
+    """JSON-backed store of engineer-confirmed scoped noise suppression rules."""
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        from pathlib import Path
+        self.path = Path(path).expanduser()
+
+    def list_rules(self) -> list[NoiseSuppressionRule]:
+        if not self.path.is_file():
+            return []
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8") or "[]")
+        except (OSError, ValueError) as exc:
+            log.warning("noise suppression store %s unreadable: %s", self.path, exc)
+            return []
+        rules: list[NoiseSuppressionRule] = []
+        for item in raw if isinstance(raw, list) else []:
+            if isinstance(item, Mapping):
+                try:
+                    rules.append(NoiseSuppressionRule.from_dict(item))
+                except ValueError:
+                    continue
+        return rules
+
+    def add_rule(self, rule: NoiseSuppressionRule) -> NoiseSuppressionRule:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        existing = [r for r in self.list_rules() if r.rule_id != rule.rule_id]
+        existing.append(rule)
+        tmp = self.path.with_suffix(self.path.suffix + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps([r.to_dict() for r in existing], indent=2) + "\n", encoding="utf-8")
+        tmp.replace(self.path)
+        return rule
+
+    def remove_rule(self, rule_id: str) -> bool:
+        existing = self.list_rules()
+        kept = [r for r in existing if r.rule_id != rule_id]
+        if len(kept) == len(existing):
+            return False
+        tmp = self.path.with_suffix(self.path.suffix + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps([r.to_dict() for r in kept], indent=2) + "\n", encoding="utf-8")
+        tmp.replace(self.path)
+        return True
+
+
+def get_noise_suppression_store() -> NoiseSuppressionStore | None:
+    from pathlib import Path
+    raw = os.environ.get("NETLOG_SUPPRESSION_RULES_FILE", "").strip()
+    if not raw or ".." in Path(raw).parts:
+        return None
+    return NoiseSuppressionStore(raw)
+
+
+def add_noise_suppression(
+    description: str,
+    *,
+    category: str = "",
+    devices: Iterable[str] = (),
+    reason: str = "",
+    ticket_id: str = "",
+    created_by: str = "",
+    expires_at: str = "",
+    store: NoiseSuppressionStore | None = None,
+) -> NoiseSuppressionRule | None:
+    from datetime import timezone
+    target = store or get_noise_suppression_store()
+    if target is None:
+        return None
+    rule = NoiseSuppressionRule.from_dict({
+        "description": description,
+        "category": category,
+        "devices": list(devices),
+        "reason": reason,
+        "ticket_id": ticket_id,
+        "created_by": created_by,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "expires_at": expires_at,
+    })
+    return target.add_rule(rule)
+
+
+def is_noise_suppressed(
+    description: str,
+    *,
+    devices: Iterable[str] = (),
+    rules: Iterable[NoiseSuppressionRule] | None = None,
+) -> NoiseSuppressionRule | None:
+    """Return the matching active noise suppression rule, or None."""
+    from datetime import timezone
+    active_rules = list(rules) if rules is not None else (
+        get_noise_suppression_store().list_rules() if get_noise_suppression_store() is not None else []
+    )
+    if not active_rules:
+        return None
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    desc_l = (description or "").strip().lower()
+    dev_set = {_short_host(str(d)) for d in devices if d}
+    for rule in active_rules:
+        if rule.expires_at:
+            s = rule.expires_at.strip()
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            try:
+                exp = datetime.fromisoformat(s)
+                if exp.tzinfo is not None:
+                    exp = exp.astimezone(timezone.utc).replace(tzinfo=None)
+                if now > exp:
+                    continue
+            except ValueError:
+                pass
+        if rule.description.strip().lower() != desc_l:
+            continue
+        if not rule.devices:
+            return rule
+        rule_devs = {_short_host(d) for d in rule.devices}
+        if dev_set and dev_set.issubset(rule_devs):
+            return rule
+    return None
+

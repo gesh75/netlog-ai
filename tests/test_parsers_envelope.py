@@ -38,7 +38,8 @@ BGP = "%ADJCHANGE: neighbor 10.1.1.2 in vrf default Down"
 def test_envelope_framings(line, ts, host, app, vendor, sev, norm):
     ev = parse_line(line, "dflt")
     assert (ev.timestamp, ev.hostname, ev.appname, ev.vendor, ev.severity_raw) == (ts, host, app, vendor, sev)
-    assert ev.attrs["parser"] == "syslog"
+    expected_parser = "cisco" if vendor == "cisco_ios" else "syslog"
+    assert ev.attrs["parser"] == expected_parser
     if norm:
         assert ev.normalized_utc_ts == norm
     else:

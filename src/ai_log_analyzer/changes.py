@@ -396,3 +396,38 @@ def correlate_changes(
     if ranked:
         metrics.observe_change_correlations(len(ranked))
     return ranked
+
+
+def correlate_config_diff(
+    before_config: str,
+    after_config: str,
+    *,
+    incident: Mapping[str, Any] | None = None,
+    incident_log: str = "",
+    vendor_hint: str = "",
+    change_timestamp: str = "",
+    incident_timestamp: str = "",
+) -> dict[str, Any]:
+    """Run semantic before/after config diffing and correlate against incident context."""
+    from ai_log_analyzer.config_diff import diff_configs
+
+    inc_ts = incident_timestamp
+    if not inc_ts and isinstance(incident, Mapping):
+        rc = incident.get("root_cause")
+        if isinstance(rc, Mapping) and rc.get("timestamp"):
+            inc_ts = str(rc["timestamp"])
+        elif incident.get("timestamp"):
+            inc_ts = str(incident["timestamp"])
+    result = diff_configs(
+        before_config,
+        after_config,
+        vendor_hint=vendor_hint,
+        incident_log=incident_log,
+        incident=incident,
+        change_timestamp=change_timestamp,
+        incident_timestamp=inc_ts,
+    )
+    if result.get("probable_triggering_change"):
+        metrics.observe_change_correlations(1)
+    return result
+

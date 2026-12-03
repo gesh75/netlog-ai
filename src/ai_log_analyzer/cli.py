@@ -599,6 +599,167 @@ def _rollback_minutes_arg(value: str) -> int:
     return minutes
 
 
+def cmd_triage_bundle(args: argparse.Namespace) -> int:
+    """Offline support-bundle / show tech-support triage."""
+    from ai_log_analyzer.bundle_triage import triage_bundle
+
+    path = Path(args.file)
+    if not path.is_file():
+        print(f"error: cannot read {args.file}: no such file", file=sys.stderr)
+        return 2
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        report = triage_bundle(text, vendor_hint=getattr(args, "vendor", "") or "")
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if getattr(args, "format", "markdown") == "json":
+        print(json.dumps(report, indent=2))
+    else:
+        print(report["tac_summary_markdown"], end="")
+    return 0
+
+
+def cmd_config_diff(args: argparse.Namespace) -> int:
+    """Semantic network before/after configuration diff & incident correlation."""
+    from ai_log_analyzer.changes import correlate_config_diff
+
+    for label, raw_p in (("before", args.before), ("after", args.after)):
+        if not Path(raw_p).is_file():
+            print(f"error: --{label} file not found: {raw_p}", file=sys.stderr)
+            return 2
+    incident_log = ""
+    if getattr(args, "incident_log", None):
+        lp = Path(args.incident_log)
+        if not lp.is_file():
+            print(f"error: --incident-log file not found: {args.incident_log}", file=sys.stderr)
+            return 2
+        incident_log = lp.read_text(encoding="utf-8", errors="replace")
+    try:
+        result = correlate_config_diff(
+            Path(args.before).read_text(encoding="utf-8", errors="replace"),
+            Path(args.after).read_text(encoding="utf-8", errors="replace"),
+            incident_log=incident_log,
+            vendor_hint=getattr(args, "vendor", "") or "",
+            change_timestamp=getattr(args, "change_time", "") or "",
+            incident_timestamp=getattr(args, "incident_time", "") or "",
+        )
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"Vendor: {result['vendor']} | Changed blocks: {result['total_changed_blocks']}")
+        prob = result.get("probable_triggering_change")
+        if prob:
+            print(f"Probable Triggering Change: [{prob['confidence'].upper()}] {prob['block_name']} "
+                  f"(risk {prob['risk_score']}/100, {prob['change_type']})")
+            if prob.get("matched_entities"):
+                print("Matched entities:", ", ".join(prob["matched_entities"]))
+            print("Rollback snippet:")
+            for line in prob.get("rollback_snippet", []):
+                print(f"  {line}")
+        else:
+            print("No probable triggering change identified.")
+    return 0
+
+
+def cmd_mtti(args: argparse.Namespace) -> int:
+    """Generate a Mean Time to Innocence (MTTI) Proof Pack & Blast-Radius Brief."""
+    from ai_log_analyzer.mtti import generate_mtti_proof
+
+    events: list[LogEvent] = []
+    for path in getattr(args, "file", None) or ():
+        if not Path(path).is_file():
+            print(f"error: file not found: {path}", file=sys.stderr)
+            return 2
+        events.extend(parse_file(path))
+    if getattr(args, "stdin", False):
+        events.extend(parse_lines(sys.stdin.readlines()))
+
+    proof = generate_mtti_proof(
+        events,
+        site=getattr(args, "site", "") or "",
+        device=getattr(args, "device", "") or "",
+        src_ip=getattr(args, "src_ip", "") or "",
+        dst_ip=getattr(args, "dst_ip", "") or "",
+        vrf=getattr(args, "vrf", "") or "",
+        incident_id=getattr(args, "incident_id", "") or "",
+        window_start=getattr(args, "window_start", "") or "",
+        window_end=getattr(args, "window_end", "") or "",
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(proof, indent=2))
+    else:
+        print(proof["bridge_templates"]["executive_bridge_update"])
+        print()
+        print(proof["bridge_templates"]["technical_handoff"])
+    return 0
+
+
+def cmd_feedback(args: argparse.Namespace) -> int:
+    """Record engineer triage feedback into incident memory / noise suppression."""
+    from ai_log_analyzer.memory import submit_engineer_feedback
+
+    try:
+        res = submit_engineer_feedback(
+            feedback_type=args.type,
+            description=getattr(args, "description", "") or "",
+            inc_id=getattr(args, "incident_id", "") or "",
+            resolution_note=getattr(args, "resolution", "") or "",
+            ticket_id=getattr(args, "ticket", "") or "",
+            devices=list(getattr(args, "device", None) or ()),
+            category=getattr(args, "category", "") or "",
+            actor=os.environ.get("USER", "cli-operator"),
+            create_suppression=bool(getattr(args, "suppress", False)),
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+def cmd_maintenance(args: argparse.Namespace) -> int:
+    """Manage structured maintenance windows (NETLOG_MAINTENANCE_FILE)."""
+    from ai_log_analyzer.maintenance import MaintenanceStore, MaintenanceWindow, get_maintenance_store
+
+    store = MaintenanceStore(args.file) if getattr(args, "file", None) else get_maintenance_store()
+    if store is None:
+        print("error: set NETLOG_MAINTENANCE_FILE or pass --file <path>", file=sys.stderr)
+        return 2
+    sub = args.maint_cmd
+    if sub == "list":
+        print(json.dumps([w.to_dict() for w in store.list_windows()], indent=2))
+        return 0
+    if sub == "add":
+        try:
+            win = MaintenanceWindow.from_dict({
+                "ticket_id": args.ticket,
+                "start_utc": args.start,
+                "end_utc": args.end,
+                "devices": args.device or [],
+                "sites": args.site or [],
+                "tags": args.tag or [],
+                "reason": args.reason or "",
+                "created_by": os.environ.get("USER", "cli-operator"),
+            })
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        saved = store.add(win)
+        print(json.dumps(saved.to_dict(), indent=2))
+        return 0
+    if sub == "remove":
+        if not store.remove(args.window_id):
+            print(f"error: unknown maintenance window {args.window_id}", file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, "removed": args.window_id}))
+        return 0
+    return 2
+
+
 def main() -> None:
     from ai_log_analyzer import __version__
 
@@ -790,6 +951,63 @@ def main() -> None:
     mp.add_argument("--transport", default="stdio", choices=["stdio", "streamable-http", "sse"],
                     help="MCP transport (default: stdio)")
     mp.set_defaults(func=cmd_mcp)
+
+    tb = sub.add_parser("triage-bundle", help="Offline triage for show tech-support / support bundles")
+    tb.add_argument("file", help="Path to raw support bundle or SecureCRT capture")
+    tb.add_argument("--vendor", default="", help="Optional vendor hint (cisco_ios, juniper_junos, arista_eos, ...)")
+    tb.add_argument("--format", choices=["markdown", "json"], default="markdown", help="Output format")
+    tb.set_defaults(func=cmd_triage_bundle)
+
+    cd = sub.add_parser("config-diff", help="Semantic before/after config diff & probable triggering change")
+    cd.add_argument("--before", required=True, help="Before-change config file")
+    cd.add_argument("--after", required=True, help="After-change config file")
+    cd.add_argument("--incident-log", default="", help="Optional incident syslog file for entity correlation")
+    cd.add_argument("--vendor", default="", help="Optional vendor hint")
+    cd.add_argument("--change-time", default="", help="ISO-8601 timestamp of config change")
+    cd.add_argument("--incident-time", default="", help="ISO-8601 timestamp of incident onset")
+    cd.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    cd.set_defaults(func=cmd_config_diff)
+
+    mt = sub.add_parser("mtti", help="Generate Mean Time to Innocence (MTTI) Proof Pack & Bridge Templates")
+    mt.add_argument("--file", nargs="*", help="Syslog file path(s)")
+    mt.add_argument("--stdin", action="store_true", help="Read log lines from stdin")
+    mt.add_argument("--site", default="", help="Optional site scope")
+    mt.add_argument("--device", default="", help="Optional device scope")
+    mt.add_argument("--src-ip", default="", help="Optional source IP scope")
+    mt.add_argument("--dst-ip", default="", help="Optional destination IP scope")
+    mt.add_argument("--vrf", default="", help="Optional VRF scope")
+    mt.add_argument("--incident-id", default="", help="Optional incident ID")
+    mt.add_argument("--window-start", default="", help="ISO-8601 window start")
+    mt.add_argument("--window-end", default="", help="ISO-8601 window end")
+    mt.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    mt.set_defaults(func=cmd_mtti)
+
+    fb = sub.add_parser("feedback", help="Submit engineer triage feedback (confirmed_rca / false_positive / known_noise)")
+    fb.add_argument("--type", required=True, choices=["confirmed_rca", "false_positive", "known_noise"])
+    fb.add_argument("--description", default="", help="Incident/action-item description")
+    fb.add_argument("--incident-id", default="", help="Existing INC-... id in incident memory")
+    fb.add_argument("--resolution", default="", help="Resolution note to remember for future recurrences")
+    fb.add_argument("--ticket", default="", help="Ticket ID (e.g. INC0045123 / CHG0012345)")
+    fb.add_argument("--device", nargs="*", help="Affected device(s)")
+    fb.add_argument("--category", default="", help="Incident category")
+    fb.add_argument("--suppress", action="store_true", help="Create a scoped suppression rule for confirmed noise")
+    fb.set_defaults(func=cmd_feedback)
+
+    mw = sub.add_parser("maintenance", help="Manage structured maintenance windows")
+    mw.add_argument("--file", default="", help="Maintenance JSON file (default: NETLOG_MAINTENANCE_FILE)")
+    mw_sub = mw.add_subparsers(dest="maint_cmd", required=True)
+    mw_sub.add_parser("list", help="List configured maintenance windows")
+    mw_add = mw_sub.add_parser("add", help="Add a maintenance window")
+    mw_add.add_argument("--ticket", required=True, help="Change ticket ID (e.g. CHG0012345)")
+    mw_add.add_argument("--start", required=True, help="Window start (ISO-8601 UTC)")
+    mw_add.add_argument("--end", required=True, help="Window end (ISO-8601 UTC)")
+    mw_add.add_argument("--device", nargs="*", help="Target device hostname(s)")
+    mw_add.add_argument("--site", nargs="*", help="Target site(s)")
+    mw_add.add_argument("--tag", nargs="*", help="Target tag(s)")
+    mw_add.add_argument("--reason", default="", help="Maintenance summary")
+    mw_rm = mw_sub.add_parser("remove", help="Remove a maintenance window by ID")
+    mw_rm.add_argument("window_id", help="Window ID (e.g. MW-...)")
+    mw.set_defaults(func=cmd_maintenance)
 
     args = p.parse_args()
     sys.exit(args.func(args))
