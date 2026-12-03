@@ -5,6 +5,7 @@ import json
 
 from flask import Blueprint, jsonify, request
 
+from ai_log_analyzer import metrics
 from ai_log_analyzer.sources import otlp
 
 bp = Blueprint("otlp", __name__)
@@ -33,4 +34,5 @@ def api_otlp_v1_logs():
         return jsonify({"ok": False, "error": str(exc)}), 400
 
     accepted = otlp.get_otlp_buffer().ingest(events)
+    metrics.observe_otlp_events(accepted)
     return jsonify({"accepted": accepted, "partialSuccess": {}})

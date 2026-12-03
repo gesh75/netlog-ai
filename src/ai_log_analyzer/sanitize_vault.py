@@ -57,6 +57,7 @@ _ASN_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)\b(?:router\s+bgp|autonomous-system)\s+(?P<asn>\d{1,10})\b"),
 )
 _TOKEN_RE = re.compile(r"<(?P<kind>IP6|IP|MAC|ASN|HOST)_(?P<idx>\d+)>")
+_IPV4_BARE_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 _DEFAULT_MAX_ENTRIES = 4096
 
@@ -82,15 +83,27 @@ class SanitizeVault:
         max_entries: int = _DEFAULT_MAX_ENTRIES,
         ttl_seconds: float | None = None,
         clock: Callable[[], float] = time.monotonic,
+        *,
+        prefix_preserving: bool | None = None,
+        secret_key: bytes | None = None,
     ) -> None:
         self.max_entries = max(1, int(max_entries))
         self.ttl_seconds = ttl_seconds
         self._clock = clock
+        self._prefix_preserving = prefix_preserving
+        self._secret_key = secret_key
         self._lock = threading.Lock()
         # (kind, normalized key) → (token, display value, last-seen)
         self._forward: OrderedDict[tuple[str, str], tuple[str, str, float]] = OrderedDict()
         self._reverse: dict[str, str] = {}
+        self._ip_reverse: dict[str, str] = {}
         self._counters: dict[str, int] = {}
+
+    def _use_prefix_preserving(self) -> bool:
+        if self._prefix_preserving is not None:
+            return self._prefix_preserving
+        from ai_log_analyzer.sanitize import is_prefix_preserving_enabled
+        return is_prefix_preserving_enabled()
 
     # ── public API ──────────────────────────────────────────────────────────
     def tokenize(self, text: str, hosts: Iterable[str] = ()) -> str:
@@ -111,7 +124,8 @@ class SanitizeVault:
     anonymize = tokenize
 
     def detokenize(self, text: str) -> str:
-        """Map tokens this vault issued back to their real values.
+        """Map tokens (and prefix-preserving IPv4 pseudonyms) issued by this vault
+        back to their real values.
 
         Unknown tokens (never issued, or already evicted) are left untouched
         so a hallucinated ``<IP_99>`` stays visibly fake.
@@ -119,7 +133,10 @@ class SanitizeVault:
         if not text:
             return text
         with self._lock:
-            return _TOKEN_RE.sub(lambda m: self._reverse.get(m.group(0), m.group(0)), text)
+            out = _TOKEN_RE.sub(lambda m: self._reverse.get(m.group(0), m.group(0)), text)
+            if self._ip_reverse:
+                out = _IPV4_BARE_RE.sub(lambda m: self._ip_reverse.get(m.group(0), m.group(0)), out)
+            return out
 
     @property
     def mapping(self) -> dict[str, str]:
@@ -134,9 +151,17 @@ class SanitizeVault:
         with self._lock:
             self._forward.clear()
             self._reverse.clear()
+            self._ip_reverse.clear()
 
     # ── internals ───────────────────────────────────────────────────────────
-    def _token_for(self, kind: str, key: str, display: str) -> str:
+    def _token_for(
+        self,
+        kind: str,
+        key: str,
+        display: str,
+        *,
+        custom_token: str | None = None,
+    ) -> str:
         now = self._clock()
         entry = self._forward.get((kind, key))
         if entry is not None:
@@ -144,10 +169,15 @@ class SanitizeVault:
             self._forward[(kind, key)] = (token, entry[1], now)
             self._forward.move_to_end((kind, key))
             return token
-        self._counters[kind] = self._counters.get(kind, 0) + 1
-        token = f"<{kind}_{self._counters[kind]}>"
+        if custom_token is not None:
+            token = custom_token
+        else:
+            self._counters[kind] = self._counters.get(kind, 0) + 1
+            token = f"<{kind}_{self._counters[kind]}>"
         self._forward[(kind, key)] = (token, display, now)
         self._reverse[token] = display
+        if custom_token is not None and kind == "IP":
+            self._ip_reverse[token] = display
         while len(self._forward) > self.max_entries:
             self._evict_oldest()
         return token
@@ -155,6 +185,7 @@ class SanitizeVault:
     def _evict_oldest(self) -> None:
         _, (token, _, _) = self._forward.popitem(last=False)
         self._reverse.pop(token, None)
+        self._ip_reverse.pop(token, None)
 
     def _expire(self) -> None:
         if not self.ttl_seconds:
@@ -194,16 +225,33 @@ class SanitizeVault:
         return self._token_for("IP6", key, addr) + (m.group("plen") or "")
 
     def _ipv4(self, m: re.Match[str]) -> str:
+        from ai_log_analyzer.sanitize import (
+            pseudonymize_ipv4_prefix_preserving,
+            resolve_public_token,
+        )
+
         addr = m.group("addr")
         if addr.startswith("PUB-"):
-            from ai_log_analyzer.sanitize import resolve_public_token
             addr = resolve_public_token(addr) or addr
             key = addr
         else:
+            resolved = resolve_public_token(addr)
+            if resolved is not None:
+                addr = resolved
             try:
                 key = str(ipaddress.IPv4Address(addr))
             except ValueError:
                 return m.group(0)
+
+        if self._use_prefix_preserving():
+            try:
+                anon_ip = pseudonymize_ipv4_prefix_preserving(key, key=self._secret_key)
+            except ValueError:
+                anon_ip = None
+            if anon_ip is not None:
+                token = self._token_for("IP", key, addr, custom_token=anon_ip)
+                return token + (m.group("plen") or "")
+
         return self._token_for("IP", key, addr) + (m.group("plen") or "")
 
     def _mac(self, m: re.Match[str]) -> str:

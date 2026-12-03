@@ -8,6 +8,8 @@ keep working.
 from __future__ import annotations
 
 import os
+import subprocess
+from typing import Any
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -19,10 +21,8 @@ from ai_log_analyzer.web.app import _body_fields, _parse_bool, _topology_from_bo
 bp = Blueprint('remediation', __name__)
 
 
-@bp.route("/api/remediation", methods=["POST"])
-@require_role("operator")
-def api_remediation():
-    """Generate vendor-safe remediation plan with automatic rollback timer."""
+def _build_plan_from_body(body: dict[str, Any]) -> tuple[Any, tuple[dict[str, Any], int] | None]:
+    """Validate request payload and construct a guardrail-checked RemediationPlan."""
     from ai_log_analyzer.remediation import (
         RemediationActionType,
         RemediationGenerator,
@@ -30,20 +30,19 @@ def api_remediation():
         VendorOS,
     )
 
-    body = request.get_json(silent=True) or {}
     device = (body.get("device") or "").strip()
     vendor_str = (body.get("vendor") or "").strip().lower()
     if not device or not vendor_str:
-        return jsonify({"ok": False, "error": "device and vendor are required"}), 400
+        return None, ({"ok": False, "error": "device and vendor are required"}, 400)
 
     try:
         vendor = VendorOS(vendor_str)
     except ValueError:
-        return jsonify({
+        return None, ({
             "ok": False,
             "error": f"unknown vendor {vendor_str!r}",
             "supported_vendors": [v.value for v in VendorOS],
-        }), 400
+        }, 400)
 
     action = (body.get("action") or body.get("action_type") or "drain").strip().lower()
     interface = (body.get("interface") or "").strip()
@@ -53,7 +52,7 @@ def api_remediation():
         try:
             rollback_minutes = int(rollback_minutes)
         except (ValueError, TypeError):
-            return jsonify({"ok": False, "error": "rollback_minutes must be an integer"}), 400
+            return None, ({"ok": False, "error": "rollback_minutes must be an integer"}, 400)
 
     rationale = (body.get("rationale") or "").strip()
     commands = body.get("commands") or []
@@ -80,23 +79,46 @@ def api_remediation():
                 rationale=rationale or "Prioritize BFD/BGP control plane traffic.",
             )
         elif action in ("custom", RemediationActionType.CUSTOM_SAFE_CONFIG.value):
-            if not commands:
-                return jsonify({"ok": False, "error": "commands list required for custom action"}), 400
+            if not isinstance(commands, list) or not commands:
+                return None, ({"ok": False, "error": "commands list required for custom action"}, 400)
             plan = gen.build_custom_safe_plan(
                 device=device,
                 vendor=vendor,
-                commands=commands,
-                pre_checks=pre_checks,
-                post_checks=post_checks,
+                commands=[str(c) for c in commands],
+                pre_checks=[str(c) for c in pre_checks],
+                post_checks=[str(c) for c in post_checks],
                 rationale=rationale or "Custom safe configuration plan.",
                 rollback_minutes=rollback_minutes,
             )
         else:
-            return jsonify({"ok": False, "error": f"unsupported action {action!r}"}), 400
+            return None, ({"ok": False, "error": f"unsupported action {action!r}"}, 400)
     except SafetyViolationError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return None, ({"ok": False, "error": str(exc)}, 400)
+    return plan, None
 
-    out = {"ok": True, "plan": plan.to_dict(), "markdown_card": plan.to_markdown_card()}
+
+class _PrecomputedValidator:
+    """Adapter passing an already-computed ValidationResult into generate_gitops_bundle."""
+
+    def __init__(self, result: Any) -> None:
+        self._result = result
+
+    def validate(self, _plan: Any) -> Any:
+        return self._result
+
+
+@bp.route("/api/remediation", methods=["POST"])
+@require_role("operator")
+def api_remediation() -> tuple[Any, int] | Any:
+    """Generate vendor-safe remediation plan with automatic rollback timer."""
+    from ai_log_analyzer.remediation import SafetyViolationError
+
+    body = request.get_json(silent=True) or {}
+    plan, err = _build_plan_from_body(body)
+    if err is not None:
+        return jsonify(err[0]), err[1]
+
+    out: dict[str, Any] = {"ok": True, "plan": plan.to_dict(), "markdown_card": plan.to_markdown_card()}
     export = (body.get("export") or "").strip().lower()
     if export:
         from ai_log_analyzer.remediation_export import ExportUnsupportedError, export_plan
@@ -104,6 +126,60 @@ def api_remediation():
             out["export"] = {"format": export, "content": export_plan(plan, export)}
         except (ExportUnsupportedError, SafetyViolationError) as exc:
             return jsonify({"ok": False, "error": str(exc), "plan": plan.to_dict()}), 400
+    return jsonify(out)
+
+
+@bp.route("/api/remediation/gitops", methods=["POST"])
+@require_role(
+    "operator",
+    "remediation.gitops",
+    _body_fields("device", "vendor", "action", "tool", "prepare_branch"),
+)
+def api_remediation_gitops() -> tuple[Any, int] | Any:
+    """Run PreChangeValidator and generate a GitOps remediation bundle (Ansible/Nornir/Terraform)."""
+    from ai_log_analyzer.gitops_remediation import generate_gitops_bundle, prepare_gitops_branch
+    from ai_log_analyzer.prechange_validator import PreChangeValidationError, PreChangeValidator
+
+    body = request.get_json(silent=True) or {}
+    plan, err = _build_plan_from_body(body)
+    if err is not None:
+        return jsonify(err[0]), err[1]
+
+    tool = str(body.get("tool") or "ansible").strip().lower()
+    override_reason = str(body.get("override_reason") or "").strip()
+    prepare_branch = _parse_bool(body.get("prepare_branch", False), default=False)
+    branch_name = str(body.get("branch_name") or "").strip()
+
+    validator = PreChangeValidator()
+    validation = validator.validate(plan)
+    try:
+        bundle = generate_gitops_bundle(
+            plan,
+            tool=tool,
+            validator=_PrecomputedValidator(validation),  # type: ignore[arg-type]
+            override_reason=override_reason,
+        )
+    except PreChangeValidationError as exc:
+        return jsonify({
+            "ok": False,
+            "error": str(exc),
+            "plan": plan.to_dict(),
+            "validation": validation.to_dict(),
+        }), 422
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    out: dict[str, Any] = {
+        "ok": True,
+        "plan": plan.to_dict(),
+        "validation": bundle.validation.to_dict(),
+        "bundle": bundle.to_dict(),
+    }
+    if prepare_branch:
+        try:
+            out["branch"] = prepare_gitops_branch(bundle, branch_name=branch_name)
+        except (ValueError, subprocess.SubprocessError) as exc:
+            return jsonify({"ok": False, "error": str(exc), "bundle": bundle.to_dict()}), 400
     return jsonify(out)
 
 @bp.route("/api/itsm/enrich", methods=["POST"])

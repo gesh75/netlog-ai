@@ -55,11 +55,21 @@ def api_metrics():
     except Exception:
         llm_state = None
 
+    dlq_depth: int | None = None
+    try:
+        from ai_log_analyzer.delivery_queue import get_delivery_queue
+        q = get_delivery_queue()
+        if q is not None:
+            dlq_depth = q.dlq_depth()
+    except Exception:
+        dlq_depth = None
+
     body = metrics.render(
         version=__version__,
         spool=spool,
         drops=drops,
         listeners=listeners,
         llm_state=llm_state,
+        dlq_depth=dlq_depth,
     )
     return Response(body, mimetype="text/plain; version=0.0.4; charset=utf-8")

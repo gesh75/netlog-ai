@@ -1220,6 +1220,23 @@
   .rem-tools { display: flex; gap: 6px; margin-top: 6px; }
   .rem-tools button { width: auto; padding: 3px 10px; font-size: 11px; }
 
+  .probe-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px;
+                 font-size: 10px; font-weight: 600; border: 1px solid var(--border); text-transform: uppercase; }
+  .probe-badge.probe-confirmed { color: var(--crit); border-color: rgba(255,68,68,0.5); background: rgba(255,68,68,0.10); }
+  .probe-badge.probe-refuted { color: var(--ok); border-color: rgba(63,185,80,0.5); background: rgba(63,185,80,0.10); }
+  .probe-badge.probe-inconclusive { color: var(--warn); border-color: rgba(255,215,0,0.5); background: rgba(255,215,0,0.08); }
+  .probe-drawer { margin-top: 6px; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; background: var(--bg); }
+  .probe-drawer pre { margin: 6px 0 0; font-size: 11px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
+  .change-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; background: var(--bg-2); }
+  .change-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+  .change-diff { margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; background: var(--bg); font-size: 11px;
+                 font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; max-height: 140px; overflow: auto; }
+  .gitops-gate-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; padding-top: 10px;
+                     border-top: 1px solid var(--border); }
+  .gitops-gate-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 8px; background: var(--bg-2); }
+  .gate-pass { color: var(--ok); border-color: rgba(63,185,80,0.5); background: rgba(63,185,80,0.10); }
+  .gate-block { color: var(--crit); border-color: rgba(255,68,68,0.5); background: rgba(255,68,68,0.10); }
+
   .evidence-list { list-style: none; padding: 0; margin: 4px 0; }
   .evidence-list li { margin: 3px 0; }
   .evidence-list details { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; background: var(--bg-2); }
@@ -1673,8 +1690,14 @@
 
     <div class="panel" id="incidents-panel" style="display:none;">
       <h2>🎯 Root-cause incidents &amp; correlation <span class="h2-count" id="incidents-count"></span></h2>
-      <p class="row-msg" style="margin:0 0 8px;">Topology-aware suppression groups dependent alerts under the failure that caused them; cross-vendor correlation shows the shared peer IPs, ASNs, tunnels and VRFs that tie them together. Expand a card to see the suppressed downstream alerts.</p>
+      <p class="row-msg" style="margin:0 0 8px;">Topology-aware suppression groups dependent alerts under the failure that caused them; cross-vendor correlation shows the shared peer IPs, ASNs, tunnels and VRFs that tie them together. Expand a card to see the suppressed downstream alerts or run a read-only live probe verification.</p>
       <div id="incidents-list"></div>
+    </div>
+
+    <div class="panel" id="changes-panel" style="display:none;">
+      <h2>🔀 Correlated Changes <span class="h2-count" id="changes-count"></span></h2>
+      <p class="row-msg" style="margin:0 0 8px;">Recent NetBox, ServiceNow, and Git configuration changes correlated with affected devices and 1-hop topology neighbors inside the incident window.</p>
+      <div id="changes-list"></div>
     </div>
 
     <div class="panel" id="actions-panel" style="display:none;">
@@ -1781,6 +1804,20 @@
         <button id="itsm-preview-btn" class="tiny secondary" style="width:auto;padding:4px 10px;font-size:11px;">🎫 Preview ITSM Payload</button>
       </div>
       <div id="remediation-v2"></div>
+      <div class="gitops-gate-bar">
+        <label style="font-size:12px;color:var(--muted);">GitOps Bundle:
+          <select id="gitops-tool-select" style="padding:4px 8px;font-size:12px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;">
+            <option value="ansible">Ansible (YAML)</option>
+            <option value="nornir">Nornir (Python)</option>
+            <option value="terraform">Terraform (HCL)</option>
+          </select>
+        </label>
+        <label style="font-size:12px;color:var(--muted);">Override reason (optional):
+          <input id="gitops-override-input" placeholder="Audited ticket/change ref" style="width:190px;padding:4px 8px;font-size:12px;">
+        </label>
+        <button id="gitops-gate-btn" type="button" class="tiny secondary" style="width:auto;padding:4px 10px;font-size:11px;">🚀 GitOps Pre-Change Gate</button>
+      </div>
+      <div id="gitops-gate-out"></div>
       <pre id="remediation-card-out" class="row-msg" style="white-space:pre-wrap;max-height:300px;overflow:auto;background:var(--bg-dark);padding:10px;border-radius:6px;font-family:monospace;font-size:12px;display:none;"></pre>
       <div id="itsm-preview-out" style="display:none;margin-top:10px;">
         <h3 style="font-size:13px;margin:4px 0;">Jira / ServiceNow Enrichment Card (<span id="itsm-fingerprint"></span>)</h3>

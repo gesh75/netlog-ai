@@ -506,6 +506,117 @@ const NV2 = (() => {
     });
   }
 
+  function probeBadge(verdict) {
+    const v = String(verdict || "inconclusive").toLowerCase();
+    const cls = v === "confirmed" ? "probe-confirmed" : v === "refuted" ? "probe-refuted" : "probe-inconclusive";
+    return el("span", { className: `probe-badge ${cls}`, text: `probe: ${v}` });
+  }
+
+  function renderProbeDrawer(slot, verification) {
+    clear(slot);
+    if (!verification) return;
+    const det = el("details", { className: "probe-drawer" });
+    det.open = true;
+    det.appendChild(el("summary", {},
+      probeBadge(verification.verdict),
+      document.createTextNode(` ${verification.command || "read-only probe"} on ${verification.device || ""}`)));
+    if (verification.error) {
+      det.appendChild(el("div", { className: "row-msg", text: `Error: ${verification.error}` }));
+    }
+    const out = verification.output || "(no sanitized output returned)";
+    det.appendChild(el("pre", { text: out }));
+    slot.appendChild(det);
+  }
+
+  function liveVerifyButton(incidentId, device, vendor, hypothesis, drawerSlot, badgeSlot) {
+    if (!device) return null;
+    return el("button", {
+      className: "tiny secondary", text: "🔎 Verify Live",
+      attrs: { type: "button", title: `Run allowlisted read-only live probe on ${device}` },
+      on: {
+        click: async () => {
+          clear(badgeSlot);
+          badgeSlot.appendChild(el("span", { className: "probe-badge probe-inconclusive", text: "probe: running…" }));
+          try {
+            const res = await fetch(`/api/incidents/${encodeURIComponent(String(incidentId || "inc"))}/verify`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ device, vendor: vendor || "generic", hypothesis: hypothesis || "" }),
+            });
+            let data = {};
+            try { data = await res.json(); } catch { data = { ok: false, error: `HTTP ${res.status}` }; }
+            if (!res.ok && !data.live_verification) {
+              clear(badgeSlot);
+              badgeSlot.appendChild(probeBadge("inconclusive"));
+              renderProbeDrawer(drawerSlot, {
+                device, command: "live-probe", verdict: "inconclusive",
+                output: "", error: data.error || `HTTP ${res.status}`,
+              });
+              return;
+            }
+            const ver = data.live_verification || {};
+            clear(badgeSlot);
+            badgeSlot.appendChild(probeBadge(ver.verdict));
+            renderProbeDrawer(drawerSlot, ver);
+          } catch (err) {
+            clear(badgeSlot);
+            badgeSlot.appendChild(probeBadge("inconclusive"));
+            renderProbeDrawer(drawerSlot, {
+              device, command: "live-probe", verdict: "inconclusive", output: "", error: err.message,
+            });
+          }
+        },
+      },
+    });
+  }
+
+  function renderCorrelatedChanges(r) {
+    const panel = document.getElementById("changes-panel");
+    const list = document.getElementById("changes-list");
+    const count = document.getElementById("changes-count");
+    if (!panel || !list) return;
+    clear(list);
+    const raw = [];
+    if (Array.isArray(r.correlated_changes)) raw.push(...r.correlated_changes);
+    ((r.entity_correlation || {}).incidents || []).forEach((inc) => {
+      if (Array.isArray(inc.correlated_changes)) raw.push(...inc.correlated_changes);
+    });
+    const seen = new Set();
+    const items = [];
+    raw.forEach((c) => {
+      const k = `${c.source || ""}:${c.change_id || ""}:${c.device || ""}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      items.push(c);
+    });
+    items.forEach((c) => {
+      const src = String(c.source || "change").toUpperCase();
+      const conf = String(c.confidence || "medium").toLowerCase();
+      const card = el("div", { className: "change-card" });
+      const head = el("div", { className: "change-head" },
+        el("span", { className: "kind-badge k-correlated", text: src, style: { marginLeft: "0" } }),
+        sevBadge(conf === "high" ? "high" : conf === "medium" ? "medium" : "low"),
+        el("strong", { text: c.change_id || "change" }),
+        el("span", { className: "row-msg", text: `on ${c.device || "unknown"}` }),
+        c.author ? el("span", { className: "row-msg", text: `by ${c.author}` }) : null,
+        c.delta_minutes != null ? el("span", { className: "state-chip", text: `${c.delta_minutes}m before incident` }) : null,
+      );
+      if (c.url && /^https?:\/\//i.test(String(c.url))) {
+        head.appendChild(el("a", {
+          text: "↗ view",
+          attrs: { href: String(c.url), target: "_blank", rel: "noopener noreferrer" },
+          style: { marginLeft: "auto", fontSize: "11px" },
+        }));
+      }
+      card.appendChild(head);
+      if (c.summary) card.appendChild(el("div", { className: "incident-summary", text: c.summary }));
+      if (c.diff_excerpt) card.appendChild(el("pre", { className: "change-diff", text: c.diff_excerpt }));
+      list.appendChild(card);
+    });
+    panel.style.display = items.length ? "block" : "none";
+    if (count) count.textContent = `(${items.length})`;
+  }
+
   function renderIncidents(r) {
     const panel = document.getElementById("incidents-panel");
     const list = document.getElementById("incidents-list");
@@ -519,6 +630,8 @@ const NV2 = (() => {
       const hosts = [...(g.root_hosts || []), ...(g.child_devices || [])];
       hosts.forEach((h) => covered.add(String(h).toLowerCase()));
       const card = el("div", { className: "incident-card", attrs: { id: `inc-${g.id}` } });
+      const badgeSlot = el("span", {});
+      if (g.live_verification) badgeSlot.appendChild(probeBadge(g.live_verification.verdict));
       card.appendChild(el("div", { className: "incident-head" },
         el("span", { className: `kind-badge k-${g.kind}`, text: String(g.kind || "").replace("_", " ").toUpperCase(), style: { marginLeft: "0" } }),
         sevBadge(root.severity || "high"),
@@ -526,13 +639,21 @@ const NV2 = (() => {
         el("strong", { text: root.description || g.label || "" }),
         el("span", { className: "row-msg", text: `on ${(g.root_hosts || []).join(", ")}` }),
         g.inferred ? el("span", { className: "state-chip", text: "inferred", attrs: { title: "The failed device logged nothing; inferred from what its peers lost." } }) : null,
+        badgeSlot,
         el("span", { className: "row-msg", text: g.id, style: { marginLeft: "auto" } }),
       ));
       card.appendChild(el("div", { className: "incident-summary", text: g.summary || "" }));
       const chips = entitiesFor(hosts, r);
       if (chips.length) card.appendChild(el("div", { className: "ent-row" }, ...chips));
+      const drawerSlot = el("div", {});
+      if (g.live_verification) renderProbeDrawer(drawerSlot, g.live_verification);
+      const actions = [];
       const btn = remediateButton((g.root_hosts || [])[0], root.vendor, root.entity);
-      if (btn) card.appendChild(el("div", { className: "incident-actions" }, btn));
+      if (btn) actions.push(btn);
+      const verifyBtn = liveVerifyButton(g.id, (g.root_hosts || [])[0], root.vendor, root.description || g.summary, drawerSlot, badgeSlot);
+      if (verifyBtn) actions.push(verifyBtn);
+      if (actions.length) card.appendChild(el("div", { className: "incident-actions" }, ...actions));
+      card.appendChild(drawerSlot);
       const children = g.children || [];
       if (children.length) {
         const det = el("details");
@@ -551,16 +672,24 @@ const NV2 = (() => {
       if (devs.length && devs.every((d) => covered.has(d))) return;
       const root = inc.root_cause || {};
       const card = el("div", { className: "incident-card", attrs: { id: `corr-${i}` } });
+      const badgeSlot = el("span", {});
+      if (inc.live_verification) badgeSlot.appendChild(probeBadge(inc.live_verification.verdict));
       card.appendChild(el("div", { className: "incident-head" },
         el("span", { className: "kind-badge k-correlated", text: "CORRELATED", style: { marginLeft: "0" } }),
         sevBadge(root.severity || "medium"), vendorBadge(root.vendor), etypeBadge(root.event_type),
         el("strong", { text: root.description || "" }),
         el("span", { className: "row-msg", text: `on ${root.hostname || ""}` }),
+        badgeSlot,
         el("span", { className: "row-msg", text: `confidence ${inc.confidence || "?"}`, style: { marginLeft: "auto" } }),
       ));
       card.appendChild(el("div", { className: "incident-summary", text: inc.summary || "" }));
       const chips = entitiesFor(inc.devices || [], r);
       if (chips.length) card.appendChild(el("div", { className: "ent-row" }, ...chips));
+      const drawerSlot = el("div", {});
+      if (inc.live_verification) renderProbeDrawer(drawerSlot, inc.live_verification);
+      const verifyBtn = liveVerifyButton(inc.id || `corr-${i}`, root.hostname || (inc.devices || [])[0], root.vendor, root.description || inc.summary, drawerSlot, badgeSlot);
+      if (verifyBtn) card.appendChild(el("div", { className: "incident-actions" }, verifyBtn));
+      card.appendChild(drawerSlot);
       const symptoms = inc.symptoms || [];
       if (symptoms.length) {
         const det = el("details");
@@ -764,6 +893,78 @@ const NV2 = (() => {
     generateRemediation();
   }
 
+  // ── GitOps Pre-Change Gate (static/Batfish + Ansible/Nornir/Terraform) ──
+  async function runGitOpsGate() {
+    const dev = document.getElementById("remediation-device-select")?.value;
+    const vendor = document.getElementById("remediation-vendor-select")?.value || "arista_eos";
+    const action = document.getElementById("remediation-action-select")?.value || "drain";
+    const iface = (document.getElementById("remediation-interface-input")?.value || "").trim();
+    const tool = document.getElementById("gitops-tool-select")?.value || "ansible";
+    const overrideReason = (document.getElementById("gitops-override-input")?.value || "").trim();
+    const box = document.getElementById("gitops-gate-out");
+    if (!dev || !box) { toast("Pick a target device first.", "error"); return; }
+    clear(box);
+    box.appendChild(el("div", { className: "rem-note", text: `Running PreChangeValidator and building ${tool} bundle…` }));
+    try {
+      const res = await fetch("/api/remediation/gitops", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          device: dev, vendor, action, interface: iface || undefined,
+          tool, override_reason: overrideReason || undefined,
+        }),
+      });
+      let data = {};
+      try { data = await res.json(); } catch { data = { ok: false, error: `HTTP ${res.status}` }; }
+      clear(box);
+      const val = data.validation || (data.bundle && data.bundle.validation) || null;
+      const card = el("div", { className: "gitops-gate-card" });
+      if (val) {
+        const passed = Boolean(val.passed);
+        card.appendChild(el("div", { className: "rem-head", style: { padding: "0 0 8px", borderBottom: "1px solid var(--border)" } },
+          el("span", { className: `probe-badge ${passed ? "gate-pass" : "gate-block"}`, text: passed ? "GATE PASSED" : "GATE BLOCKED" }),
+          el("span", { className: "state-chip", text: `risk: ${val.risk_level || "low"}` }),
+          el("span", { className: "state-chip", text: `checked by: ${val.checked_by || "static"}` }),
+        ));
+        if ((val.findings || []).length) {
+          const ul = el("ul", { style: { margin: "6px 0 8px 18px" } });
+          val.findings.forEach((f) => {
+            ul.appendChild(el("li", { className: "row-msg", text: `[${String(f.severity || "high").toUpperCase()}] ${f.rule || "check"}: ${f.message || ""}` }));
+          });
+          card.appendChild(ul);
+        }
+      }
+      if (!data.ok || !data.bundle) {
+        card.appendChild(el("div", { className: "guard-banner", text: data.error || "GitOps bundle blocked by pre-change validation." }));
+        box.appendChild(card);
+        return;
+      }
+      const b = data.bundle;
+      const extMap = { ansible: "yml", nornir: "py", terraform: "tf" };
+      const ext = extMap[b.tool] || "txt";
+      card.appendChild(el("h3", { text: `GitOps Bundle (${b.tool.toUpperCase()}) — ${b.plan_id}`, style: { fontSize: "12px", margin: "8px 0 4px" } }));
+      card.appendChild(codeBlock(b.template || "", { lang: b.tool }));
+      const fname = `${safeName(b.plan_id)}-${b.tool}.${ext}`;
+      card.appendChild(el("div", { className: "rem-tools" },
+        el("button", {
+          className: "tiny secondary", text: `⬇ Download ${fname}`, attrs: { type: "button" },
+          on: { click: () => download(fname, b.template || "", "text/plain") },
+        })));
+      if ((b.rollback_plan || []).length) {
+        card.appendChild(el("h3", { text: "Rollback Plan", style: { fontSize: "12px", margin: "10px 0 4px" } }));
+        card.appendChild(codeBlock(b.rollback_plan.join("\n"), { lang: vendor }));
+      }
+      if ((b.post_checks || []).length) {
+        card.appendChild(el("h3", { text: "Post-Change Verification", style: { fontSize: "12px", margin: "10px 0 4px" } }));
+        card.appendChild(codeBlock(b.post_checks.join("\n"), { lang: vendor }));
+      }
+      box.appendChild(card);
+    } catch (err) {
+      clear(box);
+      box.appendChild(el("div", { className: "guard-banner", text: `GitOps Gate error: ${err.message}` }));
+    }
+  }
+
   // ── audit log ─────────────────────────────────────────────────────────────
   async function loadAudit() {
     const tbody = document.querySelector("#audit-table tbody");
@@ -860,6 +1061,7 @@ const NV2 = (() => {
   // ── analysis hook (called at the end of app.js render) ───────────────────
   function onAnalysis(r) {
     try { renderIncidents(r); } catch (e) { console.error("incidents render failed", e); }
+    try { renderCorrelatedChanges(r); } catch (e) { console.error("changes render failed", e); }
     syncSuppressedToggle(r.action_items || []);
     refreshStatus();
   }
@@ -867,6 +1069,7 @@ const NV2 = (() => {
   document.addEventListener("DOMContentLoaded", () => {
     wireAuth();
     document.getElementById("remediation-generate-btn")?.addEventListener("click", generateRemediation);
+    document.getElementById("gitops-gate-btn")?.addEventListener("click", runGitOpsGate);
     document.getElementById("hide-suppressed")?.addEventListener("change", applySuppressedFilter);
     document.getElementById("audit-refresh")?.addEventListener("click", loadAudit);
     document.getElementById("audit-verify")?.addEventListener("click", verifyAudit);
@@ -877,7 +1080,7 @@ const NV2 = (() => {
   return {
     token, setToken, refreshStatus, eventBadges, vendorBadge, etypeBadge, actionRowExtras,
     isBlocked, blockedLine, guardBanner, playbookEvidence, renderEvidence, citedText, renderCopilot,
-    renderIncidents, focusIncident, prefillRemediation, generateRemediation, planCli, showAudit,
-    loadTopologyDeps, onAnalysis,
+    renderIncidents, renderCorrelatedChanges, focusIncident, prefillRemediation, generateRemediation,
+    runGitOpsGate, planCli, showAudit, loadTopologyDeps, onAnalysis,
   };
 })();

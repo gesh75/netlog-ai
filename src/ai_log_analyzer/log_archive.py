@@ -13,12 +13,15 @@ import logging
 import os
 import re
 import shutil
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+from ai_log_analyzer import metrics
 
 log = logging.getLogger(__name__)
 
@@ -153,6 +156,7 @@ def append_events(
         dev = _safe_segment(row["hostname"])
         grouped[(day, dev)].append(row)
 
+    started = time.perf_counter()
     written = 0
     con = duckdb.connect(":memory:")
     try:
@@ -185,6 +189,8 @@ def append_events(
             written += len(part_rows)
     finally:
         con.close()
+    if written > 0:
+        metrics.observe_archive_flush(time.perf_counter() - started)
     return written
 
 

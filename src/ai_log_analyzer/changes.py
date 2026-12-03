@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ai_log_analyzer import metrics
 from ai_log_analyzer.sources import outbound as _outbound
 from ai_log_analyzer.sources.base import env_flag, validate_outbound_url
 
@@ -392,4 +393,6 @@ def correlate_changes(
         ranked.append(entry)
 
     ranked.sort(key=lambda r: (-_CONFIDENCE_RANK[r["confidence"]], -r["score"], r["change_id"]))
+    if ranked:
+        metrics.observe_change_correlations(len(ranked))
     return ranked

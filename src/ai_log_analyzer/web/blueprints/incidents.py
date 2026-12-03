@@ -7,15 +7,19 @@ keep working.
 """
 from __future__ import annotations
 
+import re
 import threading
+from typing import Any
 
 from flask import Blueprint, jsonify, request
 
 import ai_log_analyzer.web.app as web_app
-from ai_log_analyzer import audit
+from ai_log_analyzer import audit, live_probe
 from ai_log_analyzer.web.app import _body_fields, require_role
 
 bp = Blueprint('incidents', __name__)
+
+_INCIDENT_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 # ── Incident memory ────────────────────────────────────────────────────
@@ -84,3 +88,42 @@ def api_incident_resolve(incident_id: str):
     if rec is None:
         return jsonify({"error": f"unknown incident {incident_id}"}), 404
     return jsonify({"ok": True, "incident": rec})
+
+
+# ── Closed-loop read-only live diagnostic verification ──────────────────
+@bp.route("/api/incidents/<incident_id>/verify", methods=["POST"])
+@require_role("operator", "incident.verify", _body_fields("device", "vendor", "command", "hypothesis"))
+def api_incident_verify(incident_id: str) -> tuple[Any, int] | Any:
+    """Run an allowlisted read-only live probe for an incident (fail-closed 503 when disabled)."""
+    if not _INCIDENT_ID_RE.fullmatch(incident_id):
+        return jsonify({"ok": False, "error": "invalid incident_id"}), 400
+    if not live_probe.is_live_probe_enabled():
+        return jsonify({
+            "ok": False,
+            "error": "live probe is disabled (set NETLOG_LIVE_PROBE_ENABLED=1)",
+        }), 503
+
+    body = request.get_json(silent=True) or {}
+    device = str(body.get("device") or "").strip()
+    if not device:
+        return jsonify({"ok": False, "error": "device is required"}), 400
+    vendor = str(body.get("vendor") or "generic").strip()
+    hypothesis = str(body.get("hypothesis") or f"incident {incident_id}").strip()
+    command = str(body.get("command") or "").strip()
+
+    try:
+        verification = live_probe.verify_incident_hypothesis(
+            device,
+            hypothesis,
+            vendor=vendor,
+            command=command,
+        )
+    except live_probe.UnsafeProbeCommandError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    return jsonify({
+        "ok": bool(verification["ok"]),
+        "incident_id": incident_id,
+        "live_verification": verification,
+    })
+

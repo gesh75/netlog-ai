@@ -56,6 +56,13 @@ _llm_seconds: dict[str, float] = {}
 _analysis_runs = 0
 _analysis_seconds = 0.0
 
+# Phase 4 resilience & pipeline observability metrics.
+_otlp_events_ingested = 0
+_archive_flush_duration_seconds = 0.0
+_change_correlations = 0
+_live_probe_executions = 0
+_delivery_dlq_depth = 0
+
 # Last (monotonic time, cumulative received) per listener source, for the
 # events-per-second gauge. Filled by render() on each scrape.
 _ingest_samples: dict[str, tuple[float, int]] = {}
@@ -64,11 +71,18 @@ _ingest_samples: dict[str, tuple[float, int]] = {}
 def reset() -> None:
     """Clear all in-process counters (tests only)."""
     global _analysis_runs, _analysis_seconds
+    global _otlp_events_ingested, _archive_flush_duration_seconds
+    global _change_correlations, _live_probe_executions, _delivery_dlq_depth
     with _LOCK:
         _llm_calls.clear()
         _llm_seconds.clear()
         _analysis_runs = 0
         _analysis_seconds = 0.0
+        _otlp_events_ingested = 0
+        _archive_flush_duration_seconds = 0.0
+        _change_correlations = 0
+        _live_probe_executions = 0
+        _delivery_dlq_depth = 0
         _ingest_samples.clear()
 
 
@@ -86,6 +100,47 @@ def observe_analysis(seconds: float) -> None:
     with _LOCK:
         _analysis_runs += 1
         _analysis_seconds += max(0.0, seconds)
+
+
+def observe_otlp_events(count: int) -> None:
+    """Record OTLP log events accepted by /v1/logs."""
+    global _otlp_events_ingested
+    if count <= 0:
+        return
+    with _LOCK:
+        _otlp_events_ingested += int(count)
+
+
+def observe_archive_flush(seconds: float) -> None:
+    """Record duration in seconds of the most recent Parquet archive flush."""
+    global _archive_flush_duration_seconds
+    with _LOCK:
+        _archive_flush_duration_seconds = max(0.0, float(seconds))
+
+
+def observe_change_correlations(count: int = 1) -> None:
+    """Record matched change-to-incident correlations."""
+    global _change_correlations
+    if count <= 0:
+        return
+    with _LOCK:
+        _change_correlations += int(count)
+
+
+def observe_live_probe(count: int = 1) -> None:
+    """Record executed read-only live diagnostic probes."""
+    global _live_probe_executions
+    if count <= 0:
+        return
+    with _LOCK:
+        _live_probe_executions += int(count)
+
+
+def set_delivery_dlq_depth(depth: int) -> None:
+    """Update the current outbound delivery dead-letter queue depth."""
+    global _delivery_dlq_depth
+    with _LOCK:
+        _delivery_dlq_depth = max(0, int(depth))
 
 
 def uptime_seconds() -> float:
@@ -130,6 +185,7 @@ def render(*, version: str,
            drops: dict[str, Any] | None = None,
            listeners: list[dict[str, Any]] | None = None,
            llm_state: dict[str, Any] | None = None,
+           dlq_depth: int | None = None,
            now: float | None = None) -> str:
     """Render the full Prometheus exposition text from plain input data.
 
@@ -195,12 +251,17 @@ def render(*, version: str,
                                "Ingest rate over the window between scrapes.",
                                eps, {"source": source})
 
-    # ── LLM calls: latency + errors ──────────────────────────────────
+    # ── LLM calls + Phase 4 pipeline counters ────────────────────────
     with _LOCK:
         llm_calls = dict(_llm_calls)
         llm_seconds = dict(_llm_seconds)
         analysis_runs = _analysis_runs
         analysis_seconds = _analysis_seconds
+        otlp_ingested = _otlp_events_ingested
+        archive_flush_s = _archive_flush_duration_seconds
+        change_corrs = _change_correlations
+        live_probes = _live_probe_executions
+        effective_dlq = _delivery_dlq_depth if dlq_depth is None else max(0, int(dlq_depth))
     providers = sorted({p for (p, _s) in llm_calls} | set(llm_seconds))
     for provider in providers:
         for status in ("ok", "error"):
@@ -215,6 +276,16 @@ def render(*, version: str,
              "Completed /api/analyze runs.", analysis_runs)
     _counter(lines, "netlog_analysis_seconds_total",
              "Summed /api/analyze wall time, in seconds.", analysis_seconds)
+    _counter(lines, "otlp_events_ingested_total",
+             "Total OTLP log events ingested via /v1/logs.", otlp_ingested)
+    _gauge(lines, "archive_flush_duration_seconds",
+           "Duration of the most recent Parquet archive flush, in seconds.", archive_flush_s)
+    _counter(lines, "change_correlations_total",
+             "Total matched change-to-incident correlations.", change_corrs)
+    _counter(lines, "live_probe_executions_total",
+             "Total read-only live diagnostic probe executions.", live_probes)
+    _gauge(lines, "delivery_dlq_depth",
+           "Current number of dead-lettered outbound deliveries awaiting replay.", effective_dlq)
 
     # ── LLM state ────────────────────────────────────────────────────
     if llm_state is not None:

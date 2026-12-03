@@ -32,6 +32,7 @@ import re
 import secrets
 import threading
 from collections import OrderedDict
+from functools import lru_cache
 
 # A secret token: the whole non-space run, never an existing <REDACTED> (and
 # never a token that is only followed by one), so re-sanitizing is a no-op.
@@ -201,8 +202,14 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
 # (stable across restarts and gunicorn workers); otherwise a random per-process
 # key is generated once, so tokens are stable inside one process only.
 _PSEUDONYM_KEY_ENV = "AI_LOG_ANALYZER_PSEUDONYM_KEY"
+_PREFIX_PRESERVING_ENV = "NETLOG_SANITIZE_PREFIX_PRESERVING"
 _random_key: bytes | None = None
 _random_key_lock = threading.Lock()
+
+
+def is_prefix_preserving_enabled() -> bool:
+    """True when ``NETLOG_SANITIZE_PREFIX_PRESERVING`` opts into subnet-preserving IPv4 masking."""
+    return os.environ.get(_PREFIX_PRESERVING_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _pseudonym_key() -> bytes:
@@ -221,6 +228,34 @@ def _reset_pseudonym_key() -> None:
     global _random_key
     with _random_key_lock:
         _random_key = None
+    _pseudonymize_ipv4_cached.cache_clear()
+
+
+@lru_cache(maxsize=8192)
+def _pseudonymize_ipv4_cached(secret: bytes, addr_int: int) -> str:
+    """Crypto-PAn-style keyed bit-by-bit prefix-preserving IPv4 permutation.
+
+    For every bit position ``i`` (0..31, MSB first), the pad bit is derived solely
+    from ``secret``, ``i``, and the ``i``-bit prefix of ``addr_int``. Consequently:
+      - Any two IPv4 addresses sharing a ``/k`` prefix (e.g. ``/16``, ``/24``, ``/30``)
+        are guaranteed to share the exact same anonymized ``/k`` prefix.
+      - The mapping is bijective (1-to-1) and deterministic for a given key.
+    """
+    out_int = 0
+    for bit_idx in range(32):
+        prefix = addr_int >> (32 - bit_idx) if bit_idx > 0 else 0
+        msg = f"netlog-pfx-v1:{bit_idx}:{prefix}".encode()
+        pad_bit = hmac.new(secret, msg, hashlib.sha256).digest()[0] & 1
+        orig_bit = (addr_int >> (31 - bit_idx)) & 1
+        out_int = (out_int << 1) | (orig_bit ^ pad_bit)
+    return str(ipaddress.IPv4Address(out_int))
+
+
+def pseudonymize_ipv4_prefix_preserving(ip_text: str, *, key: bytes | None = None) -> str:
+    """Map an IPv4 address to a keyed prefix-preserving pseudonymized IPv4 address."""
+    addr_int = int(ipaddress.IPv4Address(ip_text))
+    secret = key if key is not None else _pseudonym_key()
+    return _pseudonymize_ipv4_cached(secret, addr_int)
 
 
 def _hash_token(text: str, salt: str = "ai-log-analyzer") -> str:
@@ -300,20 +335,31 @@ def resolve_public_token(token: str) -> str | None:
         return _public_tokens.get(token)
 
 
-def _mask_public_ipv4(text: str, mapping: dict[str, str] | None = None) -> tuple[str, int]:
+def _mask_public_ipv4(
+    text: str,
+    mapping: dict[str, str] | None = None,
+    *,
+    prefix_preserving: bool | None = None,
+) -> tuple[str, int]:
     """Replace every public IPv4 with a stable pseudonymous token, keeping
     private/loopback/link-local intact so topology readability is preserved.
+
+    When ``prefix_preserving`` is enabled (or ``NETLOG_SANITIZE_PREFIX_PRESERVING=1``),
+    emits a keyed prefix-preserving IPv4 address instead of ``PUB-xxxxxxxx``.
 
     Returns (sanitized_text, replacements_in_this_text) — the count is
     occurrences actually rewritten in *this* text, not the cumulative
     unique-IP count across the shared mapping.
     """
     mapping = mapping if mapping is not None else {}
+    use_pfx = is_prefix_preserving_enabled() if prefix_preserving is None else bool(prefix_preserving)
     replacements = 0
 
-    def replace_one(m: re.Match) -> str:
+    def replace_one(m: re.Match[str]) -> str:
         nonlocal replacements
         ip_text = m.group(0)
+        if use_pfx and resolve_public_token(ip_text) is not None:
+            return ip_text
         try:
             ip = ipaddress.ip_address(ip_text)
         except ValueError:
@@ -321,7 +367,11 @@ def _mask_public_ipv4(text: str, mapping: dict[str, str] | None = None) -> tuple
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
             return ip_text
         if ip_text not in mapping:
-            mapping[ip_text] = f"PUB-{_hash_token(ip_text)}"
+            mapping[ip_text] = (
+                pseudonymize_ipv4_prefix_preserving(ip_text)
+                if use_pfx
+                else f"PUB-{_hash_token(ip_text)}"
+            )
         _remember_public_token(mapping[ip_text], ip_text)
         replacements += 1
         return mapping[ip_text]
@@ -353,8 +403,13 @@ def _apply_rules(text: str, rules: list, breakdown: dict[str, int] | None = None
     return text, total
 
 
-def sanitize(text: str, mask_pii: bool = False,
-             mask_public_ip: bool | None = None) -> tuple[str, int]:
+def sanitize(
+    text: str,
+    mask_pii: bool = False,
+    mask_public_ip: bool | None = None,
+    *,
+    prefix_preserving: bool | None = None,
+) -> tuple[str, int]:
     """Redact secrets (and optionally PII) from a config blob.
 
     ``mask_public_ip`` defaults to ``mask_pii``. The LLM gateway passes
@@ -364,24 +419,34 @@ def sanitize(text: str, mask_pii: bool = False,
     """
     out, total = _apply_rules(text, _RULES + _PII_RULES if mask_pii else _RULES)
     if mask_pii if mask_public_ip is None else mask_public_ip:
-        out, n = _mask_public_ipv4(out)
+        out, n = _mask_public_ipv4(out, prefix_preserving=prefix_preserving)
         total += n
     return out, total
 
 
-def sanitize_report(text: str, mask_pii: bool = False) -> dict:
+def sanitize_report(
+    text: str,
+    mask_pii: bool = False,
+    *,
+    prefix_preserving: bool | None = None,
+) -> dict:
     """Per-rule breakdown — useful for debugging false positives."""
     breakdown: dict[str, int] = {}
     out, _ = _apply_rules(text, _RULES + _PII_RULES if mask_pii else _RULES, breakdown)
     if mask_pii:
         # IPs (shared mapping so multiple files map the same IP to the same token)
-        out, n = _mask_public_ipv4(out)
+        out, n = _mask_public_ipv4(out, prefix_preserving=prefix_preserving)
         if n:
             breakdown["public-ipv4"] = n
     return {"sanitized": out, "total": sum(breakdown.values()), "by_rule": breakdown}
 
 
-def sanitize_many(files: dict[str, str], mask_pii: bool = True) -> dict[str, dict]:
+def sanitize_many(
+    files: dict[str, str],
+    mask_pii: bool = True,
+    *,
+    prefix_preserving: bool | None = None,
+) -> dict[str, dict]:
     """Sanitize multiple files with a SHARED IP mapping — same public IP gets
     the same token across all files. Required so site-bundle analyses preserve
     cross-device topology relationships.
@@ -397,7 +462,7 @@ def sanitize_many(files: dict[str, str], mask_pii: bool = True) -> dict[str, dic
         breakdown: dict[str, int] = {}
         out, _ = _apply_rules(raw, _RULES + _PII_RULES if mask_pii else _RULES, breakdown)
         if mask_pii:
-            out, n_ip = _mask_public_ipv4(out, mapping=ip_mapping)
+            out, n_ip = _mask_public_ipv4(out, mapping=ip_mapping, prefix_preserving=prefix_preserving)
             if n_ip:
                 breakdown["public-ipv4"] = n_ip
         results[fname] = {

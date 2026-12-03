@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import itertools
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from flask import Blueprint, current_app, jsonify, request
 
 import ai_log_analyzer.web.app as web_app
-from ai_log_analyzer import llm, metrics, webhooks
+from ai_log_analyzer import llm, log_archive, metrics, webhooks
 from ai_log_analyzer.adapters import frr, network_tool
 from ai_log_analyzer.adapters.file import parse_lines
 from ai_log_analyzer.analyzer import analyze, optimize_config
@@ -29,6 +31,7 @@ from ai_log_analyzer.web.app import (
     _parse_frr_command,
     _path_allowed,
     _scrub_analysis,
+    _scrub_tree,
     require_role,
 )
 
@@ -298,3 +301,54 @@ def api_optimize():
     result["platform"] = platform
     result["config_length"] = len(running_config)
     return jsonify(result)
+
+
+# ── Analytical log archive query (DuckDB / Parquet) ───────────────────
+@bp.route("/api/archive/query", methods=["GET"])
+@require_role("viewer")
+def api_archive_query() -> tuple[Any, int] | Any:
+    """Query the opt-in Parquet analytical log archive (fail-closed 503 when disabled)."""
+    if not log_archive.is_archive_enabled():
+        return jsonify({
+            "ok": False,
+            "error": "log archive is disabled (set NETLOG_ARCHIVE_BACKEND=parquet and NETLOG_ARCHIVE_DIR)",
+        }), 503
+
+    now = datetime.now(timezone.utc)
+    start_ts = (request.args.get("start") or request.args.get("start_ts") or "").strip()
+    end_ts = (request.args.get("end") or request.args.get("end_ts") or "").strip()
+    if not start_ts:
+        start_ts = (now - timedelta(hours=24)).isoformat()
+    if not end_ts:
+        end_ts = now.isoformat()
+
+    device = (request.args.get("device") or "").strip() or None
+    severity = (request.args.get("severity") or "").strip() or None
+    raw_limit = request.args.get("limit")
+    try:
+        limit = max(1, min(10_000, int(raw_limit))) if raw_limit not in (None, "") else 500
+    except ValueError:
+        return jsonify({"ok": False, "error": "limit must be an integer"}), 400
+
+    try:
+        rows = log_archive.query_events(
+            start_ts,
+            end_ts,
+            device=device,
+            severity=severity,
+            limit=limit,
+        )
+    except log_archive.ArchiveUnavailableError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 503
+    except log_archive.ArchiveError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    scrubbed = _scrub_tree(rows, {})
+    return jsonify({
+        "ok": True,
+        "count": len(scrubbed),
+        "start_ts": start_ts,
+        "end_ts": end_ts,
+        "events": scrubbed,
+    })
+

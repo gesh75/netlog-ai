@@ -38,6 +38,7 @@ EXPECTED_TOOLS = {
     "netlog_deep_analytics",
     "netlog_servicenow_correlate_changes",
     "netlog_servicenow_sync_incident",
+    "verify_incident_hypothesis",
 }
 
 

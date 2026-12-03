@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from ai_log_analyzer import metrics
 from ai_log_analyzer.adapters import network_tool
 from ai_log_analyzer.sanitize import sanitize
 from ai_log_analyzer.sources.base import env_flag, guarded_session, validate_outbound_url
@@ -256,6 +257,7 @@ def run_read_only_probe(
             error="live probe disabled (set NETLOG_LIVE_PROBE_ENABLED=1)",
         )
 
+    metrics.observe_live_probe()
     mcp_url = live_probe_mcp_url()
     if mcp_url:
         allow_priv = allow_private or env_flag("NETLOG_ALLOW_PRIVATE_OUTBOUND")

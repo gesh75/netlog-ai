@@ -170,6 +170,8 @@ tokenization) are shared across workers through the state DB, API keys never are
 | `NETLOG_ARCHIVE_RETENTION_DAYS` | `30` | Retention period in days for `log_archive.prune_older_than()`. |
 | `NETLOG_GITOPS_REPO_DIR` | unset | Local Git repository path for `prepare_gitops_branch()` (never auto-pushes or auto-merges). |
 | `NETLOG_BATFISH_URL` | unset | Optional Batfish dry-run validation URL used by `PreChangeValidator` (SSRF-validated). |
+| `NETLOG_SANITIZE_PREFIX_PRESERVING` | `0` | Opt-in flag (`1`/`true`) enabling Crypto-PAn-style keyed prefix-preserving IPv4 pseudonymization in `sanitize.py` and `sanitize_vault.py` so IPs in the same `/16` or `/24` stay in the same anonymized subnet (reversible via `SanitizeVault.detokenize()`). |
+| `NETLOG_DELIVERY_QUEUE_DB` | unset | Optional SQLite WAL database path for the outbound delivery retry/DLQ queue (`delivery_queue.py`); falls back to `AI_LOG_ANALYZER_STATE_DB` when unset. |
 
 ## Log sources
 
