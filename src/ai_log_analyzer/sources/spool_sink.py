@@ -153,12 +153,36 @@ class SpoolSink:
             if failing_since:
                 log.info("spool %s: writes recovered", self.source)
                 failing_since = 0.0
+            self._archive_batch(batch)
             delay = 0.25
             with self._wcv:
                 self._wq_rows -= len(batch)
                 self._done_rows += len(batch)
                 self._stats["spooled"] += len(batch)
                 self._wcv.notify_all()
+
+    def _archive_batch(self, batch: list[tuple[float, str, str]]) -> None:
+        """Best-effort optional DuckDB/Parquet archive flush (no-op when disabled)."""
+        try:
+            from datetime import datetime, timezone
+
+            from ai_log_analyzer import log_archive
+
+            if not log_archive.is_archive_enabled():
+                return
+            records = [
+                {
+                    "timestamp": datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(),
+                    "hostname": sender or self.source,
+                    "appname": self.source,
+                    "severity_raw": "info",
+                    "message": line,
+                }
+                for ts, sender, line in batch
+            ]
+            log_archive.append_events(records)
+        except Exception as exc:
+            log.warning("spool %s: archive flush skipped: %s", self.source, exc)
 
     def _writer_wait(self, seconds: float) -> None:
         with self._wcv:

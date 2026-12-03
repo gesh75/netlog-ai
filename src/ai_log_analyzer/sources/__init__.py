@@ -22,6 +22,7 @@ from __future__ import annotations
 # only for which alias wins when there are duplicates — currently none.
 from ai_log_analyzer.sources import (  # noqa: F401,E402
     cloud_sase,
+    gnmi_flow,
     kibana,
     librenms,
     loki,

@@ -165,6 +165,11 @@ tokenization) are shared across workers through the state DB, API keys never are
 | `NETLOG_OTLP_MAX_EVENTS` | `10000` | Bounded ring-buffer capacity for ingested OTLP log events. |
 | `NETLOG_LIVE_PROBE_ENABLED` | `0` | Opt-in flag (`1`/`true`) enabling strictly read-only live diagnostic probing (fail-closed when unset). |
 | `NETLOG_LIVE_PROBE_MCP_URL` | unset | Optional remote MCP/probe endpoint URL for read-only live verification (validated via SSRF outbound guard). |
+| `NETLOG_ARCHIVE_BACKEND` | `disabled` | Analytical log archive backend (`parquet` or `disabled`). |
+| `NETLOG_ARCHIVE_DIR` | unset | Base directory for date-partitioned Parquet log archive (`date=YYYY-MM-DD/device=...`). |
+| `NETLOG_ARCHIVE_RETENTION_DAYS` | `30` | Retention period in days for `log_archive.prune_older_than()`. |
+| `NETLOG_GITOPS_REPO_DIR` | unset | Local Git repository path for `prepare_gitops_branch()` (never auto-pushes or auto-merges). |
+| `NETLOG_BATFISH_URL` | unset | Optional Batfish dry-run validation URL used by `PreChangeValidator` (SSRF-validated). |
 
 ## Log sources
 
