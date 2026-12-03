@@ -4,6 +4,22 @@ All notable changes to **netlog-ai** are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); this project uses
 loose semantic versioning.
 
+## [3.0.0] - 2026-12-03
+
+### Added
+- **Declarative YAML Vendor Knowledge Base:** Migrated vendor signatures from `kb_vendor.py` into schema-validated YAML packs (`data/kb/vendors/`) with cached loading, ReDoS checks, and custom user directory support (`NETLOG_CUSTOM_KB_DIR`).
+- **Change-to-Incident Correlation:** Added `changes.py` correlating incidents against NetBox ObjectChanges, ServiceNow Change Requests, and local Git config repos (`NETLOG_CONFIG_GIT_DIR`) with exact-device and 1-hop topology confidence scoring.
+- **Bidirectional ChatOps (Slack & Microsoft Teams):** Added HMAC-verified interactive endpoints (`/api/chatops/slack/interactions`, `/api/chatops/teams/interactions`) supporting `acknowledge`, `deep_triage`, `open_itsm`, and `blast_radius` actions with full audit logging.
+- **OTLP & Cloud/SASE Log Ingestion:** Added opt-in OTLP/HTTP JSON receiver (`POST /v1/logs`) with backpressure and token auth, plus normalizers for Azure NSG Flow Logs, AWS VPC/TGW Flow Logs, Zscaler NSS, and Cloudflare Logpush.
+- **Read-Only Live Diagnostic Probing:** Added `live_probe.py` with strict per-vendor command allowlists, SSRF validation, and the `verify_incident_hypothesis` MCP tool for closed-loop root-cause confirmation.
+- **High-Volume Log Archive (DuckDB + Parquet):** Added optional analytical archive (`log_archive.py`, extra `analytics`) with parameterized SQL queries and retention pruning while keeping SQLite for operational state.
+- **Streaming Telemetry & Flow Anomalies:** Added `gnmi_flow.py` for OpenConfig/gNMI notifications and NetFlow/IPFIX/sFlow anomaly detection (drop spikes, microbursts, asymmetric shifts).
+- **GitOps Remediation & Pre-Change Validation:** Added `gitops_remediation.py` (Ansible/Nornir/Terraform bundles + rollback plans + safe local git branch prep) gated by `prechange_validator.py` (static lockout/loop checks + optional Batfish dry-run).
+- **Expanded Eval Harness:** Grew `data/eval/` from 4 to 15 deterministic multi-vendor scenarios covering noise storms, NTP clock skew, partial logs, change-triggered outages, and cross-vendor cascades.
+
+### Changed
+- **Web UI Performance:** Lazy-loaded `cytoscape.min.js`, `elk.bundled.js`, and `cytoscape-elk.js` so initial dashboard load no longer blocks on 1.6 MB of topology vendor assets.
+
 ## [2.3.0] - 2026-11-11
 
 ### Added
