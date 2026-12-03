@@ -1,0 +1,33 @@
+{
+  "id": "cascade-junos-velocloud-sdwan-brownout",
+  "title": "Multi-vendor cascade: VeloCloud SD-WAN SLA brownout drops OMP/BFD and Junos BGP",
+  "tags": ["junos", "sdwan", "bfd", "bgp"],
+  "configs": [
+    {
+      "hostname": "edge-sdwan-01",
+      "platform": "sdwan",
+      "config_text": "system host-name edge-sdwan-01\nsdwan\n interface ge0/0\n"
+    },
+    {
+      "hostname": "junos-dc-01",
+      "platform": "junos",
+      "config_text": "set system host-name junos-dc-01\nset protocols bgp group WAN neighbor 198.51.100.70 peer-as 65400\n"
+    }
+  ],
+  "logs": [
+    "Oct 20 18:00:01 edge-sdwan-01 %SDWAN-4-SLA_VIOLATION: BFD/SLA probe out of SLA on ge0/0 (loss 12%, latency 380ms)",
+    "Oct 20 18:00:08 edge-sdwan-01 %OMP-5-PEER_STATE_CHANGE: OMP peer 198.51.100.70 state changed from UP to DOWN",
+    "Oct 20 18:01:15 junos-dc-01 rpd[900]: RPD_BGP_NEIGHBOR_STATE_CHANGED: BGP peer 198.51.100.69 (External AS 65400) changed state from Established to Idle (event HoldTime)"
+  ],
+  "expect": {
+    "root": {
+      "description_any": ["SD-WAN SLA violation / member out of SLA", "SD-WAN OMP control-plane peer down"],
+      "devices_any": ["edge-sdwan-01"]
+    },
+    "top_k": 2,
+    "must_detect": [
+      "SD-WAN SLA violation / member out of SLA",
+      "BGP hold timer expired"
+    ]
+  }
+}

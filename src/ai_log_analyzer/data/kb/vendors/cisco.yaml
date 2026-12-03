@@ -1,0 +1,561 @@
+version: 1
+vendor: cisco
+rules:
+- id: cisco.routing.ldp
+  key: ldp
+  vendor: cisco
+  category: routing
+  placement: prepend
+  priority: 70
+  severity: critical
+  pattern: \bldp\b
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'An LDP neighbor or session went down, so labels learned from it are withdrawn and LSPs through it break.
+    Causes: loss of the underlying link or IGP adjacency, loopback unreachable (LDP uses the router-id), keepalive
+    timeout, or MD5 key mismatch.'
+  remediation_ref: routing/ldp
+  enabled: true
+  root_cause: 'An LDP neighbor or session went down, so labels learned from it are withdrawn and LSPs through it
+    break. Causes: loss of the underlying link or IGP adjacency, loopback unreachable (LDP uses the router-id),
+    keepalive timeout, or MD5 key mismatch.'
+  risk: MPLS services (L3VPN, L2VPN, EVPN over MPLS) that ride the LSP lose forwarding until it re-establishes.
+  timeline: P1 for production MPLS services; P2 otherwise.
+  resolution_steps:
+  - Check the IGP adjacency and the loopback reachability first (LDP rides the IGP)
+  - Read the LDP session-down reason
+  - Check authentication and the transport address
+  cli_junos:
+  - show ldp neighbor
+  - show ldp session
+  cli_eos:
+  - show mpls ldp neighbor
+  phases:
+  - name: Diagnose
+    goal: Check the IGP first.
+    actions:
+    - cli:
+        junos: 'show ldp neighbor
+
+          show ldp session'
+        eos: show mpls ldp neighbor
+        frr: vtysh -c 'show mpls ldp neighbor'
+        ios: show mpls ldp neighbor
+      expected: Neighbor and session state with the down reason
+      note: ''
+  - name: Mitigate
+    goal: Confirm LDP interfaces.
+    actions:
+    - cli:
+        junos: show ldp interface
+        ios: show mpls interfaces
+        frr: vtysh -c 'show mpls ldp interface'
+      expected: LDP enabled on the expected interfaces
+      note: ''
+  - name: Remediate
+    goal: Fix the underlay.
+    actions:
+    - cli:
+        any: '# restore the IGP adjacency / loopback reachability; fix the key or transport-address mismatch'
+      expected: LDP session re-establishes
+      note: ''
+  - name: Verify
+    goal: Session up.
+    actions:
+    - cli:
+        junos: show ldp session
+        eos: show mpls ldp neighbor
+        ios: show mpls ldp neighbor
+      expected: Session Operational with labels exchanged
+      note: ''
+  - name: Optimize
+    goal: Add session protection.
+    actions:
+    - cli:
+        any: '# enable LDP-IGP synchronization and session protection so a link flap does not drop labels'
+      expected: LSPs survive short link flaps
+      note: ''
+  preventive_config:
+  - '# LDP-IGP synchronization and session protection on core links'
+  monitoring:
+  - 'Alert: LDP session down on any neighbor'
+  - 'Alert: LDP session flaps > 3 in 10 min'
+- id: cisco.routing.eigrp
+  key: eigrp
+  vendor: cisco
+  category: routing
+  placement: prepend
+  priority: 80
+  severity: high
+  pattern: eigrp
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'An EIGRP neighbor was lost. Causes: hold timer expiry (link loss, congestion), interface or subnet
+    mismatch, authentication or K-value mismatch after a change, or the neighbor restarting.'
+  remediation_ref: routing/eigrp
+  enabled: true
+  root_cause: 'An EIGRP neighbor was lost. Causes: hold timer expiry (link loss, congestion), interface or subnet
+    mismatch, authentication or K-value mismatch after a change, or the neighbor restarting.'
+  risk: Routes learned from the neighbor are withdrawn and EIGRP reconverges; stuck-in-active can spread the impact.
+  timeline: P2 — P1 if it is the only path.
+  resolution_steps:
+  - Read the neighbor-down reason (holding time expired, interface down, peer restarted)
+  - Check the link and the interface timers on both ends
+  - Check the AS, K-values and authentication
+  cli_junos: []
+  cli_eos: []
+  phases:
+  - name: Diagnose
+    goal: Read the loss reason.
+    actions:
+    - cli:
+        ios: 'show ip eigrp neighbors
+
+          show ip eigrp interfaces'
+        frr: vtysh -c 'show ip eigrp neighbor'
+      expected: Neighbor list, hold times and queue counts
+      note: ''
+  - name: Mitigate
+    goal: Confirm alternate paths.
+    actions:
+    - cli:
+        ios: show ip eigrp topology
+        frr: vtysh -c 'show ip eigrp topology'
+      expected: Alternate paths exist for the lost routes
+      note: ''
+  - name: Remediate
+    goal: Fix the mismatch or link.
+    actions:
+    - cli:
+        any: '# fix the link or the AS/K-value/authentication mismatch on one side'
+      expected: Neighbor re-forms
+      note: ''
+  - name: Verify
+    goal: Neighbor stable.
+    actions:
+    - cli:
+        ios: show ip eigrp neighbors
+        frr: vtysh -c 'show ip eigrp neighbor'
+      expected: Neighbor up with a stable uptime
+      note: ''
+  - name: Optimize
+    goal: Bound query scope.
+    actions:
+    - cli:
+        any: '# use stub routing and summarization at the edge to bound query scope'
+      expected: Smaller blast radius for future losses
+      note: ''
+  preventive_config:
+  - '# EIGRP stub on spokes; summarize at distribution'
+  monitoring:
+  - 'Alert: EIGRP neighbor loss on any interface'
+  - 'Alert: > 3 neighbor flaps in 10 min'
+- id: cisco.aaa.default
+  key: _default
+  vendor: cisco
+  category: aaa
+  placement: category
+  priority: 260
+  is_default: true
+  severity: high
+  pattern: aaa|tacacs|radius
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A TACACS+ or RADIUS server stopped answering (marked dead). Causes: server or network path down, firewall
+    change, shared-secret mismatch, or a server overload.'
+  remediation_ref: aaa/_default
+  enabled: true
+  root_cause: 'A TACACS+ or RADIUS server stopped answering (marked dead). Causes: server or network path down,
+    firewall change, shared-secret mismatch, or a server overload.'
+  risk: Operators may be locked out of devices that have no local fallback; accounting and 802.1X/VPN logins fail.
+  timeline: P2 — P1 if no local fallback account works on critical devices.
+  resolution_steps:
+  - Check reachability and the UDP/TCP port of the AAA server
+  - Confirm a local fallback account works
+  - Check the shared secret and the server's own health
+  cli_junos:
+  - show configuration system tacplus-server
+  cli_eos:
+  - show tacacs
+  phases:
+  - name: Diagnose
+    goal: Check server state.
+    actions:
+    - cli:
+        ios: show aaa servers
+        eos: show tacacs
+        junos: show configuration system tacplus-server
+        frr: nc -vz <aaa-server> 49
+      expected: Server state (dead/alive) and counters
+      note: ''
+    - cli:
+        junos: ping <aaa-server>
+        eos: ping <aaa-server>
+        ios: ping <aaa-server>
+      expected: Server reachable from the management VRF
+      note: ''
+  - name: Mitigate
+    goal: Keep a way in.
+    actions:
+    - cli:
+        any: '# make sure the local fallback (aaa authentication ... local) works before closing sessions'
+      expected: Operators can still log in
+      note: Test from a second session before logging out
+  - name: Remediate
+    goal: Restore the server.
+    actions:
+    - cli:
+        any: '# restore the AAA server or path; verify the shared secret matches on both ends'
+      expected: Server answers authentication requests
+      note: ''
+  - name: Verify
+    goal: Servers alive.
+    actions:
+    - cli:
+        ios: show aaa servers
+        eos: show tacacs
+      expected: Servers alive; no new dead events
+      note: ''
+  - name: Optimize
+    goal: Add redundancy.
+    actions:
+    - cli:
+        any: '# configure at least two AAA servers per device plus a local fallback'
+      expected: One AAA outage no longer locks operators out
+      note: ''
+  preventive_config:
+  - '# Two AAA servers + local fallback account on every device'
+  monitoring:
+  - 'Alert: AAA server marked dead on any device'
+  - 'Alert: > 5 failed AAA requests in 1 min'
+- id: cisco.dhcp.default
+  key: _default
+  vendor: cisco
+  category: dhcp
+  placement: category
+  priority: 270
+  is_default: true
+  severity: high
+  pattern: dhcp
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A DHCP pool or scope has no free addresses. Causes: lease time too long for the client churn, rogue
+    or stale leases, a scope that is too small, or an attacker consuming leases.'
+  remediation_ref: dhcp/_default
+  enabled: true
+  root_cause: 'A DHCP pool or scope has no free addresses. Causes: lease time too long for the client churn, rogue
+    or stale leases, a scope that is too small, or an attacker consuming leases.'
+  risk: New clients cannot get an address and fall back to link-local; existing clients are unaffected until renewal.
+  timeline: P2 — new users are affected now.
+  resolution_steps:
+  - Check pool utilisation and the oldest leases
+  - Shorten lease time or enlarge the scope
+  - Look for a single MAC consuming many leases
+  cli_junos:
+  - show dhcp server binding
+  cli_eos:
+  - show dhcp server
+  phases:
+  - name: Diagnose
+    goal: Measure utilisation.
+    actions:
+    - cli:
+        ios: 'show ip dhcp pool
+
+          show ip dhcp binding'
+        junos: show dhcp server binding
+        eos: show dhcp server
+      expected: Pool utilisation and the leases in use
+      note: ''
+    - cli:
+        ios: show ip dhcp conflict
+      expected: Address conflicts removing addresses from the pool
+      note: ''
+  - name: Mitigate
+    goal: Free addresses.
+    actions:
+    - cli:
+        any: '# free stale bindings for the affected scope or add a temporary range'
+      expected: New clients receive addresses
+      note: Only clear bindings for the exhausted scope
+  - name: Remediate
+    goal: Resize the scope.
+    actions:
+    - cli:
+        any: '# size the scope for peak clients and shorten the lease time on guest/wireless scopes'
+      expected: Utilisation below 80% at peak
+      note: ''
+  - name: Verify
+    goal: Addresses free.
+    actions:
+    - cli:
+        ios: show ip dhcp pool
+        junos: show dhcp server binding
+      expected: Free addresses available
+      note: ''
+  - name: Optimize
+    goal: Limit abuse.
+    actions:
+    - cli:
+        any: '# enable DHCP snooping rate limits to stop a single host exhausting the pool'
+      expected: A rogue client cannot drain the scope
+      note: ''
+  preventive_config:
+  - '# Lease time of 1-8 hours on guest/wireless scopes; DHCP snooping on access ports'
+  monitoring:
+  - 'Alert: DHCP pool utilisation > 85%'
+  - 'Alert: pool utilisation at 100%'
+- id: cisco.wireless.default
+  key: _default
+  vendor: cisco
+  category: wireless
+  placement: category
+  priority: 280
+  is_default: true
+  severity: high
+  pattern: access point|\bap\b
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A wireless access point went offline. Causes: switch port or PoE failure, uplink/VLAN change, controller
+    or cloud-management reachability, or the AP itself failing.'
+  remediation_ref: wireless/_default
+  enabled: true
+  root_cause: 'A wireless access point went offline. Causes: switch port or PoE failure, uplink/VLAN change, controller
+    or cloud-management reachability, or the AP itself failing.'
+  risk: Wireless coverage for that area is lost and clients roam to weaker neighbours.
+  timeline: P2 — P1 if several APs on one switch dropped together (upstream fault).
+  resolution_steps:
+  - Check whether several APs on the same switch dropped together
+  - Check the switch port, PoE draw and VLAN
+  - Confirm the AP can reach its controller or cloud management
+  cli_junos:
+  - show poe interface <intf>
+  cli_eos:
+  - show interfaces <intf> status
+  phases:
+  - name: Diagnose
+    goal: Find the scope.
+    actions:
+    - cli:
+        junos: show poe interface <intf>
+        eos: show interfaces <intf> status
+        ios: 'show power inline <intf>
+
+          show ap summary'
+      expected: Port up, PoE delivered, AP present in the controller list
+      note: ''
+    - cli:
+        junos: ping <ap-ip>
+        eos: ping <ap-ip>
+        ios: ping <ap-ip>
+      expected: AP answers from the management network
+      note: ''
+  - name: Mitigate
+    goal: Restore coverage.
+    actions:
+    - cli:
+        any: '# move clients to neighbouring APs by raising their power if coverage allows'
+      expected: Coverage restored for the area
+      note: Revert the power change after repair
+  - name: Remediate
+    goal: Fix the AP or port.
+    actions:
+    - cli:
+        any: '# fix the port/PoE/VLAN fault or replace the AP'
+      expected: AP rejoins the controller
+      note: ''
+  - name: Verify
+    goal: AP online.
+    actions:
+    - cli:
+        ios: show ap summary
+        junos: show poe interface <intf>
+      expected: AP online and serving clients
+      note: ''
+  - name: Optimize
+    goal: Alert on groups.
+    actions:
+    - cli:
+        any: '# monitor PoE budget per switch and alert on AP disconnects in groups'
+      expected: Upstream faults are seen as one event
+      note: ''
+  preventive_config:
+  - '# PoE budget headroom of at least 20% per access switch'
+  monitoring:
+  - 'Alert: AP offline > 5 min'
+  - 'Alert: 3 or more APs offline on one switch'
+- id: cisco.stp.default
+  key: _default
+  vendor: cisco
+  category: stp
+  placement: category
+  priority: 290
+  is_default: true
+  severity: high
+  pattern: stp|spanning
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A spanning-tree protection or topology event: root guard, loop guard or BPDU guard blocked a port,
+    or the topology changed (TCN / root change). Causes: a switch or host sending BPDUs on an edge port, a bridge
+    with a better priority appearing, a unidirectional link, or a layer-2 loop.'
+  remediation_ref: stp/_default
+  enabled: true
+  root_cause: 'A spanning-tree protection or topology event: root guard, loop guard or BPDU guard blocked a port,
+    or the topology changed (TCN / root change). Causes: a switch or host sending BPDUs on an edge port, a bridge
+    with a better priority appearing, a unidirectional link, or a layer-2 loop.'
+  risk: Blocked ports cut the devices behind them; repeated topology changes flush MAC tables and cause flooding.
+  timeline: P2 — P1 if the root moved or traffic is looping.
+  resolution_steps:
+  - Identify the blocked port and the VLAN
+  - Find the device that sent the BPDU / claims root
+  - Fix the neighbour or edge-port configuration, then clear the guard state
+  cli_junos:
+  - show spanning-tree bridge
+  - show spanning-tree interface
+  cli_eos:
+  - show spanning-tree root
+  - show spanning-tree blockedports
+  phases:
+  - name: Diagnose
+    goal: Find the blocked port and root.
+    actions:
+    - cli:
+        junos: 'show spanning-tree bridge
+
+          show spanning-tree interface'
+        eos: 'show spanning-tree root
+
+          show spanning-tree blockedports'
+        ios: 'show spanning-tree inconsistentports
+
+          show spanning-tree summary'
+        frr: bridge -d link show
+      expected: Root bridge, blocked/inconsistent ports and the VLANs affected
+      note: ''
+    - cli:
+        ios: show spanning-tree detail | include ieee|occurr|from|is exec
+      expected: Which port the last topology change came from
+      note: ''
+  - name: Mitigate
+    goal: Contain the offender.
+    actions:
+    - cli:
+        any: '# keep the guard in place; isolate the offending device or port rather than disabling the guard'
+      expected: Protected topology stays stable
+      note: Disabling root/BPDU guard hands the root to the offender
+  - name: Remediate
+    goal: Fix topology.
+    actions:
+    - cli:
+        any: '# remove the rogue switch or correct its priority; fix the unidirectional link'
+      expected: Expected root bridge and port roles restored
+      note: ''
+  - name: Verify
+    goal: Root and ports as designed.
+    actions:
+    - cli:
+        junos: show spanning-tree bridge
+        eos: show spanning-tree root
+        ios: show spanning-tree summary
+      expected: Root as designed; no inconsistent ports
+      note: ''
+  - name: Optimize
+    goal: Harden edges and uplinks.
+    actions:
+    - cli:
+        any: '# set root primary/secondary explicitly; BPDU guard on edge ports; UDLD/loop guard on uplinks'
+      expected: Predictable root and fast containment
+      note: ''
+  preventive_config:
+  - '# Explicit root and secondary-root priorities; BPDU guard on edge ports; loop guard / UDLD on uplinks'
+  monitoring:
+  - 'Alert: root guard or BPDU guard block on any port'
+  - 'Alert: > 5 topology changes in 10 min on one VLAN'
+- id: cisco.switching.default
+  key: _default
+  vendor: cisco
+  category: switching
+  placement: category
+  priority: 300
+  is_default: true
+  severity: high
+  pattern: mac
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'MAC addresses are being learned on changing ports (move/flap). Causes: a layer-2 loop, a mis-wired
+    or bonded host without LAG, a VM migration, or a duplicate MAC.'
+  remediation_ref: switching/_default
+  enabled: true
+  root_cause: 'MAC addresses are being learned on changing ports (move/flap). Causes: a layer-2 loop, a mis-wired
+    or bonded host without LAG, a VM migration, or a duplicate MAC.'
+  risk: Frames follow the wrong port; flooding and intermittent loss; a loop can saturate the domain.
+  timeline: P2 — P1 if the move rate is high or spans many MACs (loop).
+  resolution_steps:
+  - Find the MAC and the ports it moves between
+  - Check for a layer-2 loop or a host with two uplinks not in a LAG
+  - Fix the topology or the host teaming
+  cli_junos:
+  - show ethernet-switching table
+  cli_eos:
+  - show mac address-table
+  phases:
+  - name: Diagnose
+    goal: Find the moving MAC.
+    actions:
+    - cli:
+        junos: 'show ethernet-switching table
+
+          show ethernet-switching mac-learning-log'
+        eos: show mac address-table address <mac>
+        ios: show mac address-table address <mac>
+        frr: bridge fdb show
+      expected: Ports the MAC is learned on and how often it moves
+      note: ''
+  - name: Mitigate
+    goal: Contain the loop.
+    actions:
+    - cli:
+        any: '# shut or rate-limit the port that should not carry the MAC if a loop is confirmed'
+      expected: Move rate drops
+      note: Only after confirming it is not a planned VM migration
+  - name: Remediate
+    goal: Fix the cause.
+    actions:
+    - cli:
+        any: '# fix the loop, team the host NICs in a LAG, or correct the duplicate MAC'
+      expected: MAC stable on one port
+      note: ''
+  - name: Verify
+    goal: MAC stable.
+    actions:
+    - cli:
+        junos: show ethernet-switching table
+        eos: show mac address-table address <mac>
+      expected: MAC learned on a single port
+      note: ''
+  - name: Optimize
+    goal: Add move limits.
+    actions:
+    - cli:
+        any: '# enable MAC-move limits / loop protection on access ports'
+      expected: Loops contained at the edge
+      note: ''
+  preventive_config:
+  - '# MAC-move limit or loop protection on access ports'
+  monitoring:
+  - 'Alert: same MAC moves > 5 times in 60 s'
+  - 'Alert: MAC move events > 100 per minute on one VLAN'

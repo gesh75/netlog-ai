@@ -1,0 +1,23 @@
+{
+  "id": "noise-single-link-brief-flap",
+  "title": "Noise: single-link brief flap with immediate recovery must not trigger P1 cascade",
+  "tags": ["noise", "flap", "arista"],
+  "configs": [
+    {
+      "hostname": "leaf-09",
+      "platform": "eos",
+      "config_text": "hostname leaf-09\ninterface Ethernet12\n description access-port\n"
+    }
+  ],
+  "logs": [
+    "Oct 20 04:15:01 leaf-09 Ebra[410]: %LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet12, changed state to down",
+    "Oct 20 04:15:06 leaf-09 Ebra[410]: %LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet12, changed state to up"
+  ],
+  "expect": {
+    "expect_no_p1": true,
+    "must_not_detect": [
+      "EVPN / VXLAN underlay cascade",
+      "BGP peer down / connect failure"
+    ]
+  }
+}

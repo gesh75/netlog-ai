@@ -1,0 +1,260 @@
+version: 1
+vendor: juniper
+rules:
+- id: juniper.routing.isis
+  key: isis
+  vendor: juniper
+  category: routing
+  placement: prepend
+  priority: 60
+  severity: high
+  pattern: is-?is
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'An IS-IS adjacency went down or changed state. Causes: hold time expiry from link loss or packet loss,
+    interface down, MTU or authentication mismatch after a change, or a neighbor restart.'
+  remediation_ref: routing/isis
+  enabled: true
+  root_cause: 'An IS-IS adjacency went down or changed state. Causes: hold time expiry from link loss or packet
+    loss, interface down, MTU or authentication mismatch after a change, or a neighbor restart.'
+  risk: The IGP reconverges; if the adjacency carried the only path, routes and any MPLS/LDP sessions over it are
+    lost.
+  timeline: P2 — P1 if it is the only path to the neighbor.
+  resolution_steps:
+  - Read the adjacency-down reason (hold time expired, interface down, neighbor restarted)
+  - Check the link, MTU and authentication on both ends
+  - Check whether LDP/BGP sessions over the link also dropped
+  cli_junos:
+  - show isis adjacency
+  - show isis interface
+  cli_eos:
+  - show isis neighbors
+  - show isis interface
+  phases:
+  - name: Diagnose
+    goal: Read the loss reason.
+    actions:
+    - cli:
+        junos: 'show isis adjacency
+
+          show isis interface'
+        eos: 'show isis neighbors
+
+          show isis interface'
+        frr: vtysh -c 'show isis neighbor'
+        ios: show isis neighbors
+      expected: Adjacency state, level, hold time and the interface
+      note: ''
+  - name: Mitigate
+    goal: Confirm alternate paths.
+    actions:
+    - cli:
+        junos: show isis database
+        eos: show isis database
+        frr: vtysh -c 'show isis database'
+      expected: Alternate paths exist in the link-state database
+      note: ''
+  - name: Remediate
+    goal: Fix the link or mismatch.
+    actions:
+    - cli:
+        any: '# fix the link or the MTU/authentication/level mismatch on one side'
+      expected: Adjacency re-forms
+      note: ''
+  - name: Verify
+    goal: Adjacency stable.
+    actions:
+    - cli:
+        junos: show isis adjacency
+        eos: show isis neighbors
+        frr: vtysh -c 'show isis neighbor'
+      expected: Adjacency Up with a stable uptime
+      note: ''
+  - name: Optimize
+    goal: Add BFD.
+    actions:
+    - cli:
+        any: '# enable BFD for IS-IS and keep MTU/authentication identical on both ends'
+      expected: Faster and more predictable failure detection
+      note: ''
+  preventive_config:
+  - '# BFD for IS-IS on point-to-point links; identical MTU and auth key on both ends'
+  monitoring:
+  - 'Alert: IS-IS adjacency down on any interface'
+  - 'Alert: > 3 adjacency flaps in 10 min'
+- id: juniper.system.resource
+  key: resource
+  vendor: juniper
+  category: system
+  placement: prepend
+  priority: 160
+  severity: high
+  pattern: memory|oom|swap|cpu|utili[sz]ation|allocation|resource
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A device is short of CPU or memory: a process is holding the CPU, memory is exhausted or fragmented,
+    or a routing/forwarding table has grown past what the platform was sized for. Causes: route or MAC table growth,
+    a leak or runaway process, an attack or flood hitting the control plane.'
+  remediation_ref: system/resource
+  enabled: true
+  root_cause: 'A device is short of CPU or memory: a process is holding the CPU, memory is exhausted or fragmented,
+    or a routing/forwarding table has grown past what the platform was sized for. Causes: route or MAC table growth,
+    a leak or runaway process, an attack or flood hitting the control plane.'
+  risk: The control plane slows (protocol timers miss, sessions flap) and the device can fail allocations or be
+    killed by the OOM killer, causing a restart.
+  timeline: P2 — P1 if free memory is near exhaustion or protocols are flapping.
+  resolution_steps:
+  - Identify the top CPU/memory consumer
+  - Compare table sizes against the platform limits and the baseline
+  - Rate-limit or remove the source of load; plan a restart of the process only in a maintenance window
+  cli_junos:
+  - show chassis routing-engine
+  - show system processes extensive
+  cli_eos:
+  - show processes top once
+  phases:
+  - name: Diagnose
+    goal: Find the consumer.
+    actions:
+    - cli:
+        junos: 'show chassis routing-engine
+
+          show system processes extensive'
+        eos: show processes top once
+        ios: 'show processes cpu sorted
+
+          show processes memory sorted'
+        frr: 'top -b -n1 | head -20
+
+          free -m'
+        fortios: get system performance status
+        panos: show system resources
+      expected: Top consumers, free memory and CPU idle %
+      note: ''
+  - name: Mitigate
+    goal: Stop the growth.
+    actions:
+    - cli:
+        any: '# rate-limit or remove the load source (flood, scraper, polling) before touching the process'
+      expected: CPU/memory pressure stops growing
+      note: Restart a process only in a maintenance window
+  - name: Remediate
+    goal: Fix the cause.
+    actions:
+    - cli:
+        any: '# fix the leak (upgrade/patch), trim the table (filters, summarization) or move to a larger platform'
+      expected: Utilization back under 70%
+      note: ''
+  - name: Verify
+    goal: Utilization stable.
+    actions:
+    - cli:
+        junos: show chassis routing-engine
+        eos: show processes top once
+        ios: show processes cpu sorted
+      expected: CPU idle > 30% and free memory stable
+      note: ''
+  - name: Optimize
+    goal: Alert earlier.
+    actions:
+    - cli:
+        any: '# add CPU/memory threshold alerts and control-plane policing'
+      expected: Early warning before protocols are affected
+      note: ''
+  preventive_config:
+  - '# Control-plane policing; alerts at 80% CPU and 85% memory'
+  monitoring:
+  - 'Alert: CPU > 85% for 5 min'
+  - 'Alert: free memory < 15%'
+  - 'Alert: allocation failure or OOM-kill event'
+- id: juniper.system.process_restart
+  key: process_restart
+  vendor: juniper
+  category: system
+  placement: prepend
+  priority: 170
+  severity: critical
+  pattern: crash|restart|reload|process|service|switchover|failover|swss|syncd|orchagent|switchd
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A daemon, service or control-plane module crashed, was restarted, or the device reloaded or switched
+    over to a standby. Causes: a software bug (core dump), resource exhaustion, a failed upgrade/config, a hardware
+    or power event, or an operator action.'
+  remediation_ref: system/process_restart
+  enabled: true
+  root_cause: 'A daemon, service or control-plane module crashed, was restarted, or the device reloaded or switched
+    over to a standby. Causes: a software bug (core dump), resource exhaustion, a failed upgrade/config, a hardware
+    or power event, or an operator action.'
+  risk: 'Protocols and forwarding handled by that process restart: sessions drop and reconverge, and a repeating
+    crash loop keeps the device unstable.'
+  timeline: P1 if repeating or on a core device; otherwise P2.
+  resolution_steps:
+  - Establish whether it was planned (change/reload) or a crash
+  - Collect the core file / crash log for the vendor
+  - 'Check for a trigger: recent change, memory growth, a specific route or packet'
+  cli_junos:
+  - show system core-dumps
+  - show log messages | last 100
+  cli_eos:
+  - show agent logs crash
+  - show logging last 100
+  phases:
+  - name: Diagnose
+    goal: Planned or crash?
+    actions:
+    - cli:
+        junos: 'show system core-dumps
+
+          show log messages | last 100'
+        eos: 'show agent logs crash
+
+          show logging last 100'
+        frr: 'systemctl status <service>
+
+          journalctl -u <service> --since ''1 hour ago'''
+        ios: 'show version
+
+          show logging'
+      expected: Which process failed, when, and whether a core was written
+      note: ''
+  - name: Mitigate
+    goal: Drain if looping.
+    actions:
+    - cli:
+        any: '# for a crash loop, fail traffic away (drain/raise metric) before further restarts'
+      expected: Traffic leaves the unstable device
+      note: Coordinate with the change owner first
+  - name: Remediate
+    goal: Get the cause fixed.
+    actions:
+    - cli:
+        any: '# open a vendor case with the core/crash log; roll back the change or upgrade the fixed release'
+      expected: Process stays up
+      note: ''
+  - name: Verify
+    goal: Stable.
+    actions:
+    - cli:
+        junos: show system uptime
+        eos: show version
+        frr: systemctl status <service>
+      expected: No new restarts after 24 h
+      note: ''
+  - name: Optimize
+    goal: Alert on restarts.
+    actions:
+    - cli:
+        any: '# keep core files off-box and alert on any process restart'
+      expected: Crashes are seen immediately
+      note: ''
+  preventive_config:
+  - '# Export core files and syslog to a remote collector'
+  monitoring:
+  - 'Alert: any process restart or core dump'
+  - 'Alert: device uptime reset (reload)'

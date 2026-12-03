@@ -1,0 +1,32 @@
+{
+  "id": "cascade-cisco-ftd-failover-ospf",
+  "title": "Multi-vendor cascade: Cisco FTD HA failover causes OSPF adjacency loss on core router",
+  "tags": ["cisco_ios", "ha", "ospf", "failover"],
+  "configs": [
+    {
+      "hostname": "ftd-edge-01",
+      "platform": "ios",
+      "config_text": "hostname ftd-edge-01\nfailover lan unit primary\n"
+    },
+    {
+      "hostname": "core-iosxe-01",
+      "platform": "ios",
+      "config_text": "hostname core-iosxe-01\nrouter ospf 1\n network 198.51.100.80 0.0.0.3 area 0\n"
+    }
+  ],
+  "logs": [
+    "Oct 20 19:00:01 ftd-edge-01 fortios-ha: HA failover: cluster member state moved from primary to secondary",
+    "Oct 20 19:00:08 core-iosxe-01 %OSPF-5-ADJCHG: Process 1, Nbr 198.51.100.81 on GigabitEthernet0/0 from FULL to DOWN, Neighbor Down: Dead timer expired"
+  ],
+  "expect": {
+    "root": {
+      "description_any": ["Firewall HA failover / state change"],
+      "devices_any": ["ftd-edge-01"]
+    },
+    "top_k": 2,
+    "must_detect": [
+      "Firewall HA failover / state change",
+      "OSPF neighbor state change"
+    ]
+  }
+}

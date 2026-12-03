@@ -1,0 +1,33 @@
+{
+  "id": "partial-logs-missing-core-switch",
+  "title": "Partial logs: missing syslog from core-sw-01 with leaf-01/leaf-02 BGP and optical symptoms",
+  "tags": ["partial_logs", "topology", "bgp", "arista"],
+  "configs": [
+    {
+      "hostname": "leaf-01",
+      "platform": "eos",
+      "config_text": "hostname leaf-01\ninterface Ethernet1\n description to core-sw-01\n!\nrouter bgp 65201\n neighbor 198.51.100.10 remote-as 65200\n"
+    },
+    {
+      "hostname": "leaf-02",
+      "platform": "eos",
+      "config_text": "hostname leaf-02\ninterface Ethernet1\n description to core-sw-01\n!\nrouter bgp 65202\n neighbor 198.51.100.14 remote-as 65200\n"
+    }
+  ],
+  "logs": [
+    "Oct 20 13:05:00 leaf-01 xcvr[501]: %TRANSCEIVER-4-RX_POWER_LOW: Ethernet1 Rx power low alarm (-19.8 dBm)",
+    "Oct 20 13:05:10 leaf-01 bgpd[502]: %BGP-5-ADJCHANGE: neighbor 198.51.100.10 Down Hold Timer Expired",
+    "Oct 20 13:05:12 leaf-02 bgpd[503]: %BGP-5-ADJCHANGE: neighbor 198.51.100.14 Down Hold Timer Expired"
+  ],
+  "expect": {
+    "root": {
+      "description_any": ["Optical Rx power alarm", "BGP hold timer expired"],
+      "devices_any": ["leaf-01"]
+    },
+    "top_k": 2,
+    "must_detect": [
+      "Optical Rx power alarm",
+      "BGP hold timer expired"
+    ]
+  }
+}

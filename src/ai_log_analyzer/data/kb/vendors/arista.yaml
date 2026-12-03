@@ -1,0 +1,504 @@
+version: 1
+vendor: arista
+rules:
+- id: arista.routing.bgp_max_prefix
+  key: bgp_max_prefix
+  vendor: arista
+  category: routing
+  placement: prepend
+  priority: 10
+  severity: critical
+  pattern: max-prefix
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A BGP peer advertised more prefixes than the configured maximum-prefix limit (or crossed its warning
+    threshold). Typical causes: a route leak (peer re-advertising a full table), de-aggregation upstream, or a limit
+    sized for yesterday''s table.'
+  remediation_ref: routing/bgp_max_prefix
+  enabled: true
+  root_cause: 'A BGP peer advertised more prefixes than the configured maximum-prefix limit (or crossed its warning
+    threshold). Typical causes: a route leak (peer re-advertising a full table), de-aggregation upstream, or a limit
+    sized for yesterday''s table.'
+  risk: Exceeded → the session is torn down and all routes via the peer are withdrawn; repeated restarts flap the
+    table. Warning → no impact yet.
+  timeline: P1 if exceeded on a transit/core peer; P3 for a warning.
+  resolution_steps:
+  - Compare received prefix count with the limit and the normal baseline
+  - Look at what the peer is sending (new origins/prefixes)
+  - Coordinate with the peer before raising the limit — never raise it blindly
+  cli_junos:
+  - show bgp neighbor <peer-ip> | match "prefix|Last error"
+  - show route receive-protocol bgp <peer-ip> | count
+  cli_eos:
+  - show ip bgp neighbors <peer-ip>
+  - show ip bgp summary
+  phases:
+  - name: Diagnose
+    goal: Confirm what the peer sent.
+    actions:
+    - cli:
+        junos: show bgp neighbor <peer-ip> | match "prefix|Last error"
+        eos: show ip bgp neighbors <peer-ip>
+        frr: vtysh -c 'show bgp neighbors <peer-ip>'
+        fortios: get router info bgp neighbors <peer-ip>
+      expected: Received vs maximum prefixes; last error = Cease/1
+      note: ''
+  - name: Mitigate
+    goal: Identify the leaked/extra prefixes.
+    actions:
+    - cli:
+        junos: show route receive-protocol bgp <peer-ip> | count
+        eos: show ip bgp neighbors <peer-ip> received-routes
+        frr: vtysh -c 'show bgp neighbors <peer-ip> received-routes'
+      expected: Which prefixes caused the jump
+      note: Needs soft-reconfiguration inbound or Adj-RIB-In
+  - name: Remediate
+    goal: Fix filters/limit with the peer.
+    actions:
+    - cli:
+        junos: set protocols bgp group <group> neighbor <peer-ip> family inet unicast prefix-limit maximum <n> teardown
+          80 idle-timeout 30
+        eos: neighbor <peer-ip> maximum-routes <n> warning-limit 80 percent
+        frr: neighbor <peer-ip> maximum-prefix <n> 80 restart 30
+        fortios: "config router bgp\n config neighbor\n  edit <peer-ip>\n   set maximum-prefix <n>\n   set maximum-prefix-threshold\
+          \ 80\n  next\n end\nend"
+      expected: Limit agreed with the peer; auto-restart after idle timeout
+      note: ''
+  - name: Verify
+    goal: Session stable at baseline.
+    actions:
+    - cli:
+        junos: show bgp summary
+        eos: show ip bgp summary
+        frr: vtysh -c 'show bgp summary'
+        fortios: get router info bgp summary
+      expected: Session Established; prefix count at baseline
+      note: ''
+  - name: Optimize
+    goal: Filter leaks at import.
+    actions:
+    - cli:
+        junos: '# pair prefix-limit with IRR/RPKI-based import filters'
+        eos: '# pair maximum-routes with prefix-lists generated from IRR'
+        frr: '# pair maximum-prefix with prefix-lists generated from IRR'
+      expected: Leaks are filtered before they hit the limit
+      note: ''
+  preventive_config:
+  - '# Junos: prefix-limit maximum <n> teardown 80 idle-timeout 30'
+  - '# EOS: neighbor <peer> maximum-routes <n> warning-limit 80 percent'
+  - '# FRR: neighbor <peer> maximum-prefix <n> 80 restart 30'
+  monitoring:
+  - 'Alert: received prefixes > 80 % of limit'
+  - 'Alert: Cease/1 (max-prefix) on any peer'
+- id: arista.routing.bgp_hold_timer
+  key: bgp_hold_timer
+  vendor: arista
+  category: routing
+  placement: prepend
+  priority: 20
+  severity: critical
+  pattern: hold timer
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'The BGP hold timer expired: no KEEPALIVE/UPDATE arrived for the full hold time. This is a transport
+    or control-plane symptom, not a deliberate reset — lossy underlay, IPsec/SD-WAN path failure, MTU black-hole
+    after the session was up, or CPU/CoPP starvation.'
+  remediation_ref: routing/bgp_hold_timer
+  enabled: true
+  root_cause: 'The BGP hold timer expired: no KEEPALIVE/UPDATE arrived for the full hold time. This is a transport
+    or control-plane symptom, not a deliberate reset — lossy underlay, IPsec/SD-WAN path failure, MTU black-hole
+    after the session was up, or CPU/CoPP starvation.'
+  risk: Session down and routes withdrawn until TCP and BGP re-establish; recurring expiry flaps the table.
+  timeline: P1 — investigate the transport under the session now.
+  resolution_steps:
+  - Check the path to the peer (loss, MTU with DF set)
+  - Check if an IPsec / SD-WAN overlay under the session failed first
+  - Check control-plane load / CoPP drops on both ends
+  - Consider BFD for faster, cleaner failure detection
+  cli_junos:
+  - show bgp neighbor <peer-ip> | match "Last State|Last Error|Holdtime"
+  - show bfd session
+  cli_eos:
+  - show ip bgp neighbors <peer-ip>
+  - show bfd peers
+  phases:
+  - name: Diagnose
+    goal: Confirm hold-timer expiry and its frequency.
+    actions:
+    - cli:
+        junos: show bgp neighbor <peer-ip> | match "Last State|Last Error|Holdtime"
+        eos: show ip bgp neighbors <peer-ip>
+        frr: vtysh -c 'show bgp neighbors <peer-ip>'
+        fortios: get router info bgp neighbors <peer-ip>
+        panos: show routing protocol bgp peer peer-name <peer>
+      expected: Last error = Hold Timer Expired; note flap count
+      note: 'PAN-OS advanced routing engine: ''show advanced-routing bgp peer status'''
+  - name: Mitigate
+    goal: Test the path (loss/MTU).
+    actions:
+    - cli:
+        junos: ping <peer-ip> size 1472 do-not-fragment count 20
+        eos: ping <peer-ip> size 1472 df-bit repeat 20
+        fortios: 'execute ping-options df-bit yes
+
+          execute ping-options data-size 1472
+
+          execute ping <peer-ip>'
+      expected: No loss at full MTU
+      note: Loss only at large sizes = MTU black-hole on the path
+  - name: Remediate
+    goal: Fix the transport under the session.
+    actions:
+    - cli:
+        junos: show security ipsec security-associations
+        fortios: get vpn ipsec tunnel summary
+        panos: show vpn flow
+        sdwan: show sdwan bfd sessions
+      expected: Underlying tunnel/overlay healthy
+      note: Fix the overlay first — BGP follows it
+  - name: Verify
+    goal: Session stable.
+    actions:
+    - cli:
+        junos: show bgp summary
+        eos: show ip bgp summary
+        frr: vtysh -c 'show bgp summary'
+        fortios: get router info bgp summary
+      expected: Established and stable
+      note: ''
+  - name: Optimize
+    goal: Add BFD.
+    actions:
+    - cli:
+        junos: set protocols bgp group <group> bfd-liveness-detection minimum-interval 300
+        eos: neighbor <peer-ip> bfd
+        frr: neighbor <peer-ip> bfd
+        fortios: "config router bgp\n config neighbor\n  edit <peer-ip>\n   set bfd enable\n  next\n end\nend"
+      expected: Sub-second, deterministic failure detection
+      note: ''
+  preventive_config:
+  - '# Junos: bfd-liveness-detection minimum-interval 300 multiplier 3'
+  - '# EOS/FRR: neighbor <peer> bfd'
+  monitoring:
+  - 'Alert: hold-timer expiry on the same peer > 2 in 30 min'
+- id: arista.routing.bgp_admin_cease
+  key: bgp_admin_cease
+  vendor: arista
+  category: routing
+  placement: prepend
+  priority: 30
+  severity: medium
+  pattern: administrative shutdown
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'The session was closed with a Cease NOTIFICATION for an administrative reason (RFC 4486: /2 Administrative
+    Shutdown, /3 Peer De-configured, /4 Administrative Reset, /6 Other Configuration Change). RFC 8203/9003 lets
+    the operator attach a shutdown communication (e.g. a change ticket).'
+  remediation_ref: routing/bgp_admin_cease
+  enabled: true
+  root_cause: 'The session was closed with a Cease NOTIFICATION for an administrative reason (RFC 4486: /2 Administrative
+    Shutdown, /3 Peer De-configured, /4 Administrative Reset, /6 Other Configuration Change). RFC 8203/9003 lets
+    the operator attach a shutdown communication (e.g. a change ticket).'
+  risk: Planned impact if a change exists; if not, someone shut a production peer by mistake.
+  timeline: P3 when it matches an approved change; P1 when no change record exists.
+  resolution_steps:
+  - Read the shutdown communication / change reference in the NOTIFICATION
+  - Match it to an approved change (ServiceNow change window)
+  - If no change exists, find who shut the peer (commit history) and restore it
+  cli_junos:
+  - show bgp neighbor <peer-ip> | match "Last Error|State"
+  - show system commit
+  cli_eos:
+  - show ip bgp neighbors <peer-ip>
+  - show logging | include BGP
+  phases:
+  - name: Diagnose
+    goal: Read the reason.
+    actions:
+    - cli:
+        junos: show bgp neighbor <peer-ip> | match "Last Error|State"
+        eos: show ip bgp neighbors <peer-ip>
+        frr: vtysh -c 'show bgp neighbors <peer-ip>'
+      expected: Last error Cease/2-6 and the shutdown communication text
+      note: ''
+  - name: Mitigate
+    goal: Match it to a change.
+    actions:
+    - cli:
+        junos: show system commit
+        eos: show logging | include CONFIG
+        frr: journalctl -u frr --since '1 hour ago'
+      expected: Who changed what, and when
+      note: ''
+  - name: Remediate
+    goal: Reverse it if unplanned.
+    actions:
+    - cli:
+        junos: '# re-activate the neighbor only if no change covers the shutdown'
+        eos: '# ''no neighbor <peer-ip> shutdown'' only if no change covers it'
+        frr: '# ''no neighbor <peer-ip> shutdown'' only if no change covers it'
+      expected: Unplanned shutdown reversed
+      note: ''
+  - name: Verify
+    goal: State matches plan.
+    actions:
+    - cli:
+        junos: show bgp summary
+        eos: show ip bgp summary
+        frr: vtysh -c 'show bgp summary'
+      expected: Session state matches the change plan
+      note: ''
+  - name: Optimize
+    goal: Always send a shutdown communication.
+    actions:
+    - cli:
+        frr: neighbor <peer-ip> shutdown message "<change-id> <reason>"
+        junos: '# use graceful-shutdown (RFC 8326) to drain before shutting a peer'
+      expected: Every planned shutdown carries its change ID (RFC 8203)
+      note: ''
+  preventive_config:
+  - '# FRR: neighbor <peer> shutdown message "CHG0012345 maintenance" (RFC 8203)'
+  monitoring:
+  - 'Alert: Cease/2 outside an approved change window'
+- id: arista.routing.bgp_notification_error
+  key: bgp_notification_error
+  vendor: arista
+  category: routing
+  placement: prepend
+  priority: 40
+  severity: critical
+  pattern: protocol / open / update
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: A BGP NOTIFICATION reported a protocol error (RFC 4271 code 1 header, 2 OPEN — e.g. Bad Peer AS, unsupported
+    capability, auth — 3 UPDATE — malformed attribute — or 5 FSM). This is a configuration mismatch or a malformed
+    update, not a transport problem.
+  remediation_ref: routing/bgp_notification_error
+  enabled: true
+  root_cause: A BGP NOTIFICATION reported a protocol error (RFC 4271 code 1 header, 2 OPEN — e.g. Bad Peer AS, unsupported
+    capability, auth — 3 UPDATE — malformed attribute — or 5 FSM). This is a configuration mismatch or a malformed
+    update, not a transport problem.
+  risk: Session cannot establish (OPEN errors) or resets on every bad UPDATE.
+  timeline: P1 for production peers.
+  resolution_steps:
+  - Decode code/subcode
+  - 'OPEN errors: compare peer-as, local-as, router-id, capabilities, auth'
+  - 'UPDATE errors: capture the offending update; consider RFC 7606 treat-as-withdraw'
+  cli_junos:
+  - show bgp neighbor <peer-ip> | match "Peer AS|Local AS|Error"
+  cli_eos:
+  - show ip bgp neighbors <peer-ip>
+  phases:
+  - name: Diagnose
+    goal: Decode the error.
+    actions:
+    - cli:
+        junos: show bgp neighbor <peer-ip> | match "Peer AS|Local AS|Error"
+        eos: show ip bgp neighbors <peer-ip>
+        frr: vtysh -c 'show bgp neighbors <peer-ip>'
+      expected: Error code/subcode and the configured AS numbers
+      note: ''
+  - name: Mitigate
+    goal: Read the local config.
+    actions:
+    - cli:
+        junos: show configuration protocols bgp group <group>
+        eos: show running-config section router bgp
+        frr: vtysh -c 'show running-config'
+      expected: Local config for the neighbor
+      note: ''
+  - name: Remediate
+    goal: Align config with the peer.
+    actions:
+    - cli:
+        junos: '# fix peer-as / authentication-key / family to match the peer'
+        eos: '# fix remote-as / password / address-family to match the peer'
+        frr: '# fix remote-as / password / capabilities to match the peer'
+      expected: Both sides agree on AS, auth and capabilities
+      note: ''
+  - name: Verify
+    goal: Established.
+    actions:
+    - cli:
+        junos: show bgp summary
+        eos: show ip bgp summary
+        frr: vtysh -c 'show bgp summary'
+      expected: Established
+      note: ''
+  - name: Optimize
+    goal: Use revised error handling.
+    actions:
+    - cli:
+        junos: '# enable RFC 7606 revised error handling where supported'
+        frr: '# FRR applies RFC 7606 treat-as-withdraw by default'
+      expected: A malformed attribute withdraws a route instead of resetting the session
+      note: ''
+  preventive_config: []
+  monitoring:
+  - 'Alert: NOTIFICATION code 2/3 on any peer'
+- id: arista.routing.bgp_path_change
+  key: bgp_path_change
+  vendor: arista
+  category: routing
+  placement: prepend
+  priority: 50
+  severity: critical
+  pattern: origin / as-path
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: The origin AS or AS-path for a monitored prefix changed. Legitimate causes exist (new transit, traffic
+    engineering), but an unexpected origin is the signature of a prefix hijack and a new transit in the middle of
+    the path the signature of a route leak.
+  remediation_ref: routing/bgp_path_change
+  enabled: true
+  root_cause: The origin AS or AS-path for a monitored prefix changed. Legitimate causes exist (new transit, traffic
+    engineering), but an unexpected origin is the signature of a prefix hijack and a new transit in the middle of
+    the path the signature of a route leak.
+  risk: Traffic for the prefix may be diverted, black-holed or intercepted.
+  timeline: P1 for your own prefixes until validated.
+  resolution_steps:
+  - Compare old vs new origin and path
+  - Validate the new origin against RPKI ROAs and IRR
+  - 'If invalid: contact upstreams, announce more-specifics only per policy, file with the upstream NOC'
+  cli_junos:
+  - show route <prefix> detail | match "AS path|Source|Validation"
+  - show validation database
+  cli_eos:
+  - show ip bgp <prefix> detail
+  phases:
+  - name: Diagnose
+    goal: Characterize the change.
+    actions:
+    - cli:
+        junos: show route <prefix> detail | match "AS path|Source|Validation"
+        eos: show ip bgp <prefix> detail
+        frr: vtysh -c 'show bgp ipv4 unicast <prefix>'
+      expected: Current paths, origin and RPKI validation state
+      note: ''
+  - name: Mitigate
+    goal: Validate against RPKI/IRR.
+    actions:
+    - cli:
+        junos: show validation database
+        frr: vtysh -c 'show rpki prefix-table'
+      expected: ROA for the prefix and expected origin
+      note: ''
+  - name: Remediate
+    goal: Reject invalid routes.
+    actions:
+    - cli:
+        junos: 'set policy-options policy-statement RPKI-IMPORT term invalid from validation-database invalid
+
+          set policy-options policy-statement RPKI-IMPORT term invalid then reject'
+        frr: "route-map RPKI-IN deny 10\n match rpki invalid"
+      expected: RPKI-invalid routes rejected at import
+      note: ''
+  - name: Verify
+    goal: Expected origin back.
+    actions:
+    - cli:
+        junos: show route <prefix> detail
+        eos: show ip bgp <prefix> detail
+        frr: vtysh -c 'show bgp ipv4 unicast <prefix>'
+      expected: Expected origin restored
+      note: ''
+  - name: Optimize
+    goal: Origin validation everywhere.
+    actions:
+    - cli:
+        junos: '# deploy ROV (RPKI) + IRR-generated prefix-lists on every external peer'
+        eos: '# deploy RPKI origin validation and IRR prefix-lists on external peers'
+        frr: '# deploy RPKI origin validation and IRR prefix-lists on external peers'
+      expected: Hijacks/leaks filtered automatically
+      note: ''
+  preventive_config:
+  - '# Junos: RPKI validation-database invalid → reject on external imports'
+  monitoring:
+  - 'Alert: origin AS change for any owned prefix'
+  - 'Alert: RPKI-invalid route accepted'
+- id: arista.routing.bfd
+  key: bfd
+  vendor: arista
+  category: routing
+  placement: prepend
+  priority: 90
+  severity: high
+  pattern: bfd session down|ptmd
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A BFD session to a neighbor went down, so the protocol that registered with it (BGP, OSPF, IS-IS, static)
+    was told to tear its adjacency. Causes: link or path loss, CPU/control-plane congestion delaying hellos, interval/multiplier
+    too aggressive, or the neighbor restarting.'
+  remediation_ref: routing/bfd
+  enabled: true
+  root_cause: 'A BFD session to a neighbor went down, so the protocol that registered with it (BGP, OSPF, IS-IS,
+    static) was told to tear its adjacency. Causes: link or path loss, CPU/control-plane congestion delaying hellos,
+    interval/multiplier too aggressive, or the neighbor restarting.'
+  risk: Fast failover fires; if it flaps, the routing protocol reconverges repeatedly.
+  timeline: P2 — P1 if it is the only path to the neighbor.
+  resolution_steps:
+  - Find which neighbor/interface the session is on and the diagnostic code
+  - Check the underlying link and path loss
+  - Check control-plane drops and the BFD interval/multiplier
+  cli_junos:
+  - show bfd session extensive
+  cli_eos:
+  - show bfd peers detail
+  phases:
+  - name: Diagnose
+    goal: Find the session.
+    actions:
+    - cli:
+        junos: show bfd session extensive
+        eos: show bfd peers detail
+        frr: vtysh -c 'show bfd peers'
+        ios: show bfd neighbors detail
+      expected: Session state, diagnostic (timeout/neighbor signalled down) and last change
+      note: ''
+  - name: Mitigate
+    goal: Protect traffic.
+    actions:
+    - cli:
+        any: '# if the link is flapping, leave BFD to protect traffic; do not widen timers during an outage'
+      expected: Traffic stays on the surviving path
+      note: Widen timers only after the cause is understood
+  - name: Remediate
+    goal: Fix the cause.
+    actions:
+    - cli:
+        any: '# fix the link/path loss or the control-plane congestion causing missed hellos'
+      expected: No missed BFD packets
+      note: ''
+  - name: Verify
+    goal: Session stable.
+    actions:
+    - cli:
+        junos: show bfd session extensive
+        eos: show bfd peers detail
+        frr: vtysh -c 'show bfd peers'
+      expected: Session up and stable
+      note: ''
+  - name: Optimize
+    goal: Tune timers.
+    actions:
+    - cli:
+        any: '# size interval x multiplier for the path (e.g. 300 ms x 3 on a stable link, looser on a WAN)'
+      expected: Detection tuned to the transport
+      note: ''
+  preventive_config:
+  - '# BFD interval/multiplier sized per link type; CoPP allowance for BFD'
+  monitoring:
+  - 'Alert: BFD flaps > 3 in 10 min per neighbor'
+  - 'Alert: BFD session down > 60 s'

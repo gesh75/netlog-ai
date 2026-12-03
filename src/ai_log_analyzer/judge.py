@@ -472,6 +472,22 @@ def _score_rca(result: dict[str, Any], expect: dict[str, Any]) -> tuple[float, l
         checks.append(1.0 if counts.get(kind) else 0.0)
         if not counts.get(kind):
             notes.append(f"BGP anomaly not reported: {kind}")
+    if expect.get("expect_no_p1"):
+        has_p1 = any(a.get("severity") == "critical" for a in live)
+        checks.append(0.0 if has_p1 else 1.0)
+        if has_p1:
+            notes.append("noise scenario unexpectedly triggered a critical P1 root-cause")
+    if expect.get("correlated_changes"):
+        matched = {c["change_id"]: c for c in (result.get("correlated_changes") or [])}
+        rank_map = {"low": 1, "medium": 2, "high": 3}
+        for spec_c in expect["correlated_changes"]:
+            cid = spec_c["change_id"]
+            hit = matched.get(cid)
+            min_conf = spec_c.get("min_confidence", "low")
+            ok = hit is not None and rank_map.get(hit.get("confidence", "low"), 0) >= rank_map.get(min_conf, 1)
+            checks.append(1.0 if ok else 0.0)
+            if not ok:
+                notes.append(f"change correlation mismatch for {cid}: got {hit}")
     return (sum(checks) / len(checks) if checks else 1.0), notes
 
 
@@ -490,10 +506,18 @@ def _score_evidence(result: dict[str, Any], expect: dict[str, Any]) -> tuple[flo
     return hits / len(wanted), notes
 
 
-def _score_llm_pass(result: dict[str, Any], stub: _StubLLM, events: list[Any]) -> dict[str, Any]:
+def _score_llm_pass(
+    result: dict[str, Any],
+    stub: _StubLLM,
+    events: list[Any],
+    *,
+    allow_empty: bool = False,
+) -> dict[str, Any]:
     """De-tokenization, guardrail and citation checks over the stubbed-LLM run."""
     llm_items = [a for a in result.get("action_items") or [] if (a.get("deep_analysis") or {}).get("llm_powered")]
     notes: list[str] = []
+    if not llm_items and allow_empty:
+        return {"detokenize": 1.0, "guardrail": 1.0, "invalid_citations": [], "notes": []}
     # Leaks: raw IPs or affected hostnames in what the provider received.
     raw_ips = {ip for e in events for ip in _IPV4_IN_TEXT.findall(e.message)}
     raw_hosts = {e.hostname for e in events if e.hostname and len(e.hostname) > 3}
@@ -544,13 +568,20 @@ def run_case(case: dict[str, Any]) -> dict[str, Any]:
         index, manifest = _case_index(case, tmp)
         events = list(parse_lines(case.get("logs") or []))
         offline = analyze(iter(events), use_llm=False, site_manifest=manifest, rag_index=index).to_dict()
+        if case.get("changes"):
+            from ai_log_analyzer import changes as _changes
+            root_item = next((a for a in offline.get("action_items") or [] if not a.get("suppressed_by")), None)
+            inc_devs = sorted({d for a in offline.get("action_items") or [] for d in (a.get("devices") or [])})
+            inc_ts = (root_item or {}).get("first_seen") or (events[0].timestamp if events else "")
+            inc = {"devices": inc_devs, "timestamp": inc_ts}
+            offline["correlated_changes"] = _changes.correlate_changes(inc, case["changes"], topology=manifest)
         stub = _StubLLM()
         with _stub_llm(stub):
             online = analyze(iter(events), use_llm=True, llm_top_n=3, site_manifest=manifest,
                              rag_index=index).to_dict()
     rca, rca_notes = _score_rca(offline, expect)
     evidence, ev_notes = _score_evidence(offline, expect)
-    llm_scores = _score_llm_pass(online, stub, events)
+    llm_scores = _score_llm_pass(online, stub, events, allow_empty=bool(expect.get("expect_no_p1")))
     if llm_scores["invalid_citations"]:
         evidence = (evidence if evidence is not None else 1.0) * 0.5
     scores = {"rca": round(rca, 3), "detokenize": llm_scores["detokenize"], "guardrail": llm_scores["guardrail"]}

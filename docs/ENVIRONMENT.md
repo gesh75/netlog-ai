@@ -49,6 +49,8 @@ CHANGELOG for the exact semantics shipped.
 | `AI_LOG_ANALYZER_MAX_FILE_MB` | `200` | Web-route cap for single-file analysis (MB). Use the CLI for larger files. |
 | `AI_LOG_ANALYZER_SAMPLES_DIR` | packaged `data/samples` | Override the demo samples directory. |
 | `AI_LOG_ANALYZER_SITES_DIR` | packaged `data/sites` | Override the site manifests / golden-config directory (web app, CLI and MCP server). |
+| `NETLOG_CUSTOM_KB_DIR` | unset | Optional directory of custom YAML vendor KB packs validated against `data/kb/schema.json`. |
+| `NETLOG_CONFIG_GIT_DIR` | unset | Optional local Git repository (e.g. Oxidized/RANCID) queried read-only for change-to-incident correlation. |
 | `AI_LOG_ANALYZER_DATA_DIR` | unset | **(new in 2.2.0)** One extra directory, besides `/var/log`, from which file analysis may read (for example the container's `/data` volume). |
 | `AI_LOG_ANALYZER_PSEUDONYM_KEY` | random per process | **(new in 2.2.0)** HMAC key for PUB-/user- pseudonym tokens. Each gunicorn worker generates its own random key, so tokens differ per worker and after a restart; set a long random value for stable tokens. **Security:** treat as a secret; anyone holding it can regenerate the tokens. |
 | `NETLOG_ALLOW_INSECURE_HTTP` | `false` | **(new in 2.2.0)** Allow plain `http://` for the ITSM and ServiceNow integrations (they require `https://` otherwise, except for private test hosts). **Security:** sends credentials in clear text. |

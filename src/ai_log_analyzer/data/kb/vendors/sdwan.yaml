@@ -1,0 +1,303 @@
+version: 1
+vendor: sdwan
+rules:
+- id: sdwan.sdwan.sla
+  key: sla
+  vendor: sdwan
+  category: sdwan
+  placement: category
+  priority: 210
+  is_default: true
+  severity: high
+  pattern: sla
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'An SD-WAN member (transport) missed its health-check SLA: latency, jitter or packet loss crossed the
+    target, or the probe server became unreachable. Usually ISP degradation, last-mile congestion, or the probe
+    target itself failing.'
+  remediation_ref: sdwan/sla
+  enabled: true
+  root_cause: 'An SD-WAN member (transport) missed its health-check SLA: latency, jitter or packet loss crossed
+    the target, or the probe server became unreachable. Usually ISP degradation, last-mile congestion, or the probe
+    target itself failing.'
+  risk: Traffic steered off the member; if every member fails SLA, applications degrade or IPsec overlays on that
+    member drop (BGP over the tunnel follows).
+  timeline: P2 — P1 if all members of a site are out of SLA.
+  resolution_steps:
+  - Identify which member and which metric (latency/jitter/loss) failed
+  - Check whether the probe target is reachable from other sites (probe vs path problem)
+  - Check ISP status and interface errors on the member
+  - Confirm steering moved traffic to a healthy member
+  cli_junos:
+  - show interfaces <wan-interface> extensive
+  cli_eos:
+  - show interfaces <wan-interface> counters errors
+  phases:
+  - name: Diagnose
+    goal: Pinpoint the failing member and metric.
+    actions:
+    - cli:
+        fortios: diagnose sys sdwan health-check
+        sdwan: show sdwan app-route stats
+      expected: Per-member latency/jitter/loss vs SLA target
+      note: 'FortiOS 6.4 and older: ''diagnose sys virtual-wan-link health-check'''
+    - cli:
+        fortios: diagnose sys sdwan member
+        sdwan: show sdwan bfd sessions
+      expected: Member state and which members are alive
+      note: ''
+  - name: Mitigate
+    goal: Keep traffic on healthy transports.
+    actions:
+    - cli:
+        fortios: diagnose sys sdwan service
+        sdwan: show sdwan policy app-route-policy-filter
+      expected: Rules now prefer the healthy member
+      note: ''
+  - name: Remediate
+    goal: Fix or escalate the degraded transport.
+    actions:
+    - cli:
+        fortios: 'execute ping-options source <member-ip>
+
+          execute ping <probe-server>'
+        sdwan: ping <probe-server> source <wan-interface>
+      expected: Loss/latency confirmed on the member path
+      note: Open an ISP ticket with these results
+  - name: Verify
+    goal: SLA restored and stable.
+    actions:
+    - cli:
+        fortios: diagnose sys sdwan health-check
+        sdwan: show sdwan app-route stats
+      expected: Member back inside SLA for several intervals
+      note: ''
+  - name: Optimize
+    goal: Tune detection vs recovery timers.
+    actions:
+    - cli:
+        fortios: "config system sdwan\n config health-check\n  edit <health-check>\n   set failtime 3\n   set recoverytime\
+          \ 5\n  next\n end\nend"
+        sdwan: '# vManage: tune the SLA class and app-route multiplier per transport'
+      expected: Steering reacts quickly but does not flap on a single lost probe
+      note: ''
+  preventive_config:
+  - '# FortiOS: health-check failtime/recoverytime sized to avoid flapping'
+  - '# Use at least two independent probe servers per health-check'
+  monitoring:
+  - 'Alert: member out of SLA > 2 min'
+  - 'Alert: all members of a site out of SLA (P1)'
+- id: sdwan.sdwan.bfd
+  key: bfd
+  vendor: sdwan
+  category: sdwan
+  placement: category
+  priority: 220
+  is_default: false
+  severity: high
+  pattern: bfd
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'An SD-WAN BFD session between two TLOCs (overlay tunnel) went down. Causes: transport loss/blackout
+    on one color, NAT/firewall dropping IPsec (UDP 12346+), TLOC or color mismatch after a change, or the remote
+    edge going down.'
+  remediation_ref: sdwan/bfd
+  enabled: true
+  root_cause: 'An SD-WAN BFD session between two TLOCs (overlay tunnel) went down. Causes: transport loss/blackout
+    on one color, NAT/firewall dropping IPsec (UDP 12346+), TLOC or color mismatch after a change, or the remote
+    edge going down.'
+  risk: Data-plane tunnel on that color pair lost; app-route steering shifts traffic; repeated flaps cause brownouts.
+  timeline: P2 — P1 if the site has no remaining BFD sessions.
+  resolution_steps:
+  - Check which local/remote color pairs are down
+  - Check transport reachability between TLOC IPs
+  - Look at flap-reason (timeout vs admin)
+  - Check NAT type and firewall pinholes for the overlay
+  cli_junos: []
+  cli_eos: []
+  phases:
+  - name: Diagnose
+    goal: Find the failing color pairs.
+    actions:
+    - cli:
+        sdwan: show sdwan bfd sessions
+      expected: Sessions per color; DOWN pairs identified
+      note: 'vEdge: ''show bfd sessions'''
+    - cli:
+        sdwan: show sdwan bfd history
+      expected: Flap timing and reasons
+      note: ''
+  - name: Mitigate
+    goal: Confirm steering protects traffic.
+    actions:
+    - cli:
+        sdwan: show sdwan app-route stats
+      expected: Traffic steered to surviving colors
+      note: ''
+  - name: Remediate
+    goal: Fix transport/NAT/TLOC issue.
+    actions:
+    - cli:
+        sdwan: show sdwan control local-properties
+      expected: TLOC public/private IPs and NAT type as expected
+      note: ''
+  - name: Verify
+    goal: Sessions stable.
+    actions:
+    - cli:
+        sdwan: show sdwan bfd sessions
+      expected: All expected sessions UP and stable
+      note: ''
+  - name: Optimize
+    goal: Tune BFD per transport.
+    actions:
+    - cli:
+        sdwan: '# vManage feature template: BFD hello-interval/multiplier per color'
+      expected: Detection tuned per transport (tighter on MPLS, looser on LTE)
+      note: ''
+  preventive_config:
+  - '# vEdge example: bfd color biz-internet hello-interval 1000 multiplier 7'
+  monitoring:
+  - 'Alert: BFD session flaps > 3 in 10 min per TLOC pair'
+- id: sdwan.sdwan.omp
+  key: omp
+  vendor: sdwan
+  category: sdwan
+  placement: category
+  priority: 230
+  is_default: false
+  severity: critical
+  pattern: omp
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: The OMP peering to the vSmart controller left the up state. The edge stops learning/advertising overlay
+    routes and TLOCs; existing data-plane sessions keep forwarding until the OMP graceful-restart timer expires.
+  remediation_ref: sdwan/omp
+  enabled: true
+  root_cause: The OMP peering to the vSmart controller left the up state. The edge stops learning/advertising overlay
+    routes and TLOCs; existing data-plane sessions keep forwarding until the OMP graceful-restart timer expires.
+  risk: Route/TLOC changes stop propagating; after graceful restart expires, the site loses overlay routes.
+  timeline: P1 — restore the control plane before the OMP graceful-restart timer expires.
+  resolution_steps:
+  - Check control connections to vSmart (OMP rides on them)
+  - Check certificates / org name
+  - Check reachability to controllers on every transport
+  cli_junos: []
+  cli_eos: []
+  phases:
+  - name: Diagnose
+    goal: Find why OMP dropped.
+    actions:
+    - cli:
+        sdwan: show sdwan omp peers
+      expected: vSmart peers and state
+      note: ''
+    - cli:
+        sdwan: show sdwan control connections
+      expected: DTLS/TLS control connections to vSmart up
+      note: ''
+  - name: Mitigate
+    goal: Confirm graceful restart is protecting forwarding.
+    actions:
+    - cli:
+        sdwan: show sdwan omp routes
+      expected: Routes retained under graceful restart
+      note: ''
+  - name: Remediate
+    goal: Restore the control connection.
+    actions:
+    - cli:
+        sdwan: show sdwan control connections-history
+      expected: Reason the connection dropped
+      note: ''
+  - name: Verify
+    goal: OMP up.
+    actions:
+    - cli:
+        sdwan: show sdwan omp peers
+      expected: Peer state up
+      note: ''
+  - name: Optimize
+    goal: Harden controller reachability.
+    actions:
+    - cli:
+        sdwan: '# vManage: keep OMP graceful-restart enabled and controllers reachable on 2+ colors'
+      expected: Control-plane loss tolerated during transport events
+      note: ''
+  preventive_config: []
+  monitoring:
+  - 'Alert: OMP peer down to all vSmarts > 60 s'
+- id: sdwan.sdwan.control
+  key: control
+  vendor: sdwan
+  category: sdwan
+  placement: category
+  priority: 240
+  is_default: false
+  severity: critical
+  pattern: control connection
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A DTLS/TLS control connection from the edge to a controller (vSmart/vBond/vManage) went down. Causes:
+    transport loss on the color, certificate/serial whitelist issue, clock skew, NAT or firewall blocking control
+    ports.'
+  remediation_ref: sdwan/control
+  enabled: true
+  root_cause: 'A DTLS/TLS control connection from the edge to a controller (vSmart/vBond/vManage) went down. Causes:
+    transport loss on the color, certificate/serial whitelist issue, clock skew, NAT or firewall blocking control
+    ports.'
+  risk: Without control connections the edge cannot receive policy, keys or routes; OMP follows.
+  timeline: P1 when no control connections remain.
+  resolution_steps:
+  - Check control connection state and history
+  - Check certificates and clock (NTP)
+  - Check controller reachability per color
+  cli_junos: []
+  cli_eos: []
+  phases:
+  - name: Diagnose
+    goal: Find which controller/color dropped.
+    actions:
+    - cli:
+        sdwan: show sdwan control connections
+      expected: Connections per controller and color
+      note: ''
+  - name: Mitigate
+    goal: Read the failure code.
+    actions:
+    - cli:
+        sdwan: show sdwan control connections-history
+      expected: Last error (e.g. DCONFAIL, CRTREJSER)
+      note: ''
+  - name: Remediate
+    goal: Fix cert/clock/reachability.
+    actions:
+    - cli:
+        sdwan: show clock
+      expected: Clock in sync (certificate validation needs it)
+      note: ''
+  - name: Verify
+    goal: Connections up.
+    actions:
+    - cli:
+        sdwan: show sdwan control connections
+      expected: All expected controllers up
+      note: ''
+  - name: Optimize
+    goal: Remove control-plane SPOFs.
+    actions:
+    - cli:
+        sdwan: '# allow control connections on every transport color and monitor cert expiry'
+      expected: No single color is a control-plane SPOF
+      note: ''
+  preventive_config: []
+  monitoring:
+  - 'Alert: control connections to vSmart = 0 for > 60 s'

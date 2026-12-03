@@ -1,0 +1,445 @@
+version: 1
+vendor: fortinet
+rules:
+- id: fortinet.redundancy.fw_failover
+  key: fw_failover
+  vendor: fortinet
+  category: redundancy
+  placement: prepend
+  priority: 140
+  severity: high
+  pattern: ha failover|state change
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'The firewall HA pair failed over (member state changed). Triggers: monitored interface/path failure,
+    device fault, manual failover or preemption.'
+  remediation_ref: redundancy/fw_failover
+  enabled: true
+  root_cause: 'The firewall HA pair failed over (member state changed). Triggers: monitored interface/path failure,
+    device fault, manual failover or preemption.'
+  risk: Brief disruption; sessions survive only if session sync is enabled and healthy.
+  timeline: P2 — confirm the trigger and that the new primary is healthy.
+  resolution_steps:
+  - Identify the failover trigger (link/path monitor, device, manual)
+  - Confirm session sync status
+  - Decide whether to fail back
+  cli_junos: []
+  cli_eos: []
+  phases:
+  - name: Diagnose
+    goal: Find the trigger.
+    actions:
+    - cli:
+        fortios: diagnose sys ha history read
+        panos: show high-availability state-synchronization
+      expected: Failover reason and session sync state
+      note: ''
+  - name: Mitigate
+    goal: Confirm the new primary.
+    actions:
+    - cli:
+        fortios: get system ha status
+        panos: show high-availability state
+      expected: New primary is forwarding normally
+      note: ''
+  - name: Remediate
+    goal: Clear the trigger.
+    actions:
+    - cli:
+        fortios: diagnose sys ha checksum cluster
+        panos: show high-availability link-monitoring
+      expected: Trigger (link/path) cleared
+      note: ''
+  - name: Verify
+    goal: Pair healthy.
+    actions:
+    - cli:
+        fortios: get system ha status
+        panos: show high-availability all
+      expected: Pair healthy
+      note: ''
+  - name: Optimize
+    goal: Tune failover policy.
+    actions:
+    - cli:
+        fortios: '# review HA override/preempt settings to avoid unplanned failback'
+        panos: '# review preemption hold time and link/path monitoring groups'
+      expected: Predictable failover/failback
+      note: ''
+  preventive_config: []
+  monitoring:
+  - 'Alert: any HA state change'
+- id: fortinet.system.conserve_mode
+  key: conserve_mode
+  vendor: fortinet
+  category: system
+  placement: prepend
+  priority: 150
+  severity: critical
+  pattern: conserve
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'FortiOS entered memory conserve mode: memory use crossed the red threshold, so the unit stops accepting
+    new sessions that need proxy/UTM inspection (fail-open or fail-closed per config). Causes: session/UTM load,
+    memory leak in a daemon, very large tables.'
+  remediation_ref: system/conserve_mode
+  enabled: true
+  root_cause: 'FortiOS entered memory conserve mode: memory use crossed the red threshold, so the unit stops accepting
+    new sessions that need proxy/UTM inspection (fail-open or fail-closed per config). Causes: session/UTM load,
+    memory leak in a daemon, very large tables.'
+  risk: New sessions may be dropped or bypass inspection; routing daemons can be starved.
+  timeline: P1 — reduce load and find the consumer.
+  resolution_steps:
+  - Check which processes and features consume memory
+  - Check session count and UTM load
+  - Plan a controlled restart of the leaking daemon or reboot in a window
+  cli_junos: []
+  cli_eos: []
+  phases:
+  - name: Diagnose
+    goal: Find the memory consumer.
+    actions:
+    - cli:
+        fortios: diagnose hardware sysinfo conserve
+      expected: Current state and thresholds
+      note: ''
+    - cli:
+        fortios: diagnose sys top 2 20
+      expected: Top memory consumers
+      note: ''
+  - name: Mitigate
+    goal: Shed load.
+    actions:
+    - cli:
+        fortios: get system performance status
+      expected: Memory dropping below the green threshold
+      note: ''
+  - name: Remediate
+    goal: Fix the cause.
+    actions:
+    - cli:
+        fortios: diagnose sys session stat
+      expected: Session load understood
+      note: ''
+  - name: Verify
+    goal: Conserve mode cleared.
+    actions:
+    - cli:
+        fortios: diagnose hardware sysinfo conserve
+      expected: Conserve mode exited
+      note: ''
+  - name: Optimize
+    goal: Right-size thresholds/platform.
+    actions:
+    - cli:
+        fortios: "config system global\n set memory-use-threshold-red 88\n set memory-use-threshold-extreme 95\n\
+          end"
+      expected: Thresholds set deliberately; size the platform for the load
+      note: ''
+  preventive_config: []
+  monitoring:
+  - 'Alert: memory > 80 % for 10 min'
+  - 'Alert: conserve mode entered'
+- id: fortinet.security.ips_threat
+  key: ips_threat
+  vendor: fortinet
+  category: security
+  placement: prepend
+  priority: 180
+  severity: high
+  pattern: \bips\b|threat|signature
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: The firewall's IPS / threat engine matched a signature at high or critical severity. It can be a real
+    exploit attempt, a scanner, or a false positive from a legitimate application that trips the signature.
+  remediation_ref: security/ips_threat
+  enabled: true
+  root_cause: The firewall's IPS / threat engine matched a signature at high or critical severity. It can be a real
+    exploit attempt, a scanner, or a false positive from a legitimate application that trips the signature.
+  risk: A genuine hit on an exposed or unpatched host can mean compromise; a noisy false positive hides real ones.
+  timeline: P2 — P1 if the destination host is in the signature's target class and the action was 'allow'.
+  resolution_steps:
+  - Identify the signature, source, destination and the action taken (blocked vs allowed)
+  - Check whether the destination is vulnerable to what the signature describes
+  - Block or rate-limit a malicious source; tune the signature only after confirming a false positive
+  cli_junos: []
+  cli_eos: []
+  phases:
+  - name: Diagnose
+    goal: Characterize the hit.
+    actions:
+    - cli:
+        panos: show log threat
+        fortios: 'diagnose sys session filter src <src-ip>
+
+          diagnose sys session list'
+        junos: show security flow session source-prefix <src-ip>
+      expected: Signature, source/destination and whether traffic was blocked or allowed
+      note: ''
+  - name: Mitigate
+    goal: Contain the source.
+    actions:
+    - cli:
+        any: '# block or rate-limit the source at the perimeter if the hit is malicious'
+      expected: Malicious source can no longer reach the target
+      note: Confirm it is not a business partner or monitor first
+  - name: Remediate
+    goal: Fix or isolate the target.
+    actions:
+    - cli:
+        any: '# patch or isolate the targeted host; tune the signature only after confirming a false positive'
+      expected: Target no longer exposed to the exploit
+      note: ''
+  - name: Verify
+    goal: No repeat hits.
+    actions:
+    - cli:
+        panos: show log threat
+        fortios: diagnose sys session list
+      expected: No further hits from the source; sessions blocked
+      note: ''
+  - name: Optimize
+    goal: Keep signatures current.
+    actions:
+    - cli:
+        any: '# keep IPS signatures current and run in block mode on internet-facing zones'
+      expected: Fewer allowed hits and fewer false positives
+      note: ''
+  preventive_config:
+  - '# Apply IPS/threat profiles to every internet-facing policy; set critical/high severity actions to block'
+  monitoring:
+  - 'Alert: > 10 critical IPS hits from one source in 5 min'
+  - 'Alert: IPS hit with action ''allow'' on a server zone'
+- id: fortinet.security.acl_deny
+  key: acl_deny
+  vendor: fortinet
+  category: security
+  placement: prepend
+  priority: 190
+  severity: medium
+  pattern: acl|deny
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: Traffic was denied by an ACL or firewall policy. Normal for internet noise; a concern when it is internal
+    traffic that used to pass (a policy or route change) or a sudden spike from one source (scan or misconfigured
+    host).
+  remediation_ref: security/acl_deny
+  enabled: true
+  root_cause: Traffic was denied by an ACL or firewall policy. Normal for internet noise; a concern when it is internal
+    traffic that used to pass (a policy or route change) or a sudden spike from one source (scan or misconfigured
+    host).
+  risk: Legitimate flows silently dropped; or a scan/attack probing the network.
+  timeline: P3 — P2 if a business flow is affected or the volume is a sharp rise.
+  resolution_steps:
+  - Find the top denied source/destination/port pairs
+  - Compare against the last policy or routing change
+  - Add a permit if the flow is legitimate; block the source if it is a scan
+  cli_junos:
+  - show firewall log
+  cli_eos:
+  - show ip access-lists
+  phases:
+  - name: Diagnose
+    goal: Find top denied flows.
+    actions:
+    - cli:
+        fortios: diagnose sys session list
+        junos: show firewall log
+        eos: show ip access-lists
+        frr: nft list ruleset
+        ios: show access-lists
+      expected: Hit counters / log entries for the denying term
+      note: ''
+  - name: Mitigate
+    goal: Contain noise.
+    actions:
+    - cli:
+        any: '# rate-limit or block the noisy source; do not open a policy for unverified traffic'
+      expected: Noise reduced without opening access
+      note: Verify the flow is wanted before adding a permit
+  - name: Remediate
+    goal: Fix wanted flows.
+    actions:
+    - cli:
+        any: '# add the missing permit (least privilege) or fix the route/NAT that moved the flow'
+      expected: Legitimate flow passes; denied counters stop climbing for it
+      note: ''
+  - name: Verify
+    goal: No new denies.
+    actions:
+    - cli:
+        fortios: diagnose firewall iprope lookup <src-ip> <src-port> <dst-ip> <dst-port> <proto> <intf>
+        junos: show firewall log
+        eos: show ip access-lists
+        ios: show access-lists
+      expected: No new denies for the intended flow
+      note: ''
+  - name: Optimize
+    goal: Reduce log noise.
+    actions:
+    - cli:
+        any: '# log only meaningful denies; summarize internet noise with a rate limit'
+      expected: Deny logs stay readable
+      note: ''
+  preventive_config:
+  - '# Log denies on a counter with a rate limit instead of per-packet logging'
+  monitoring:
+  - 'Alert: denies per source > 1000 in 5 min'
+  - 'Alert: deny count on an internal-to-internal rule > 0'
+- id: fortinet.security.ddos
+  key: ddos
+  vendor: fortinet
+  category: security
+  placement: prepend
+  priority: 200
+  severity: critical
+  pattern: ddos|storm|flood
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'A DDoS or broadcast/multicast storm protection threshold fired. Causes: a volumetric/protocol attack,
+    a layer-2 loop or a misbehaving host flooding broadcast or unknown-unicast traffic.'
+  remediation_ref: security/ddos
+  enabled: true
+  root_cause: 'A DDoS or broadcast/multicast storm protection threshold fired. Causes: a volumetric/protocol attack,
+    a layer-2 loop or a misbehaving host flooding broadcast or unknown-unicast traffic.'
+  risk: Control-plane and links saturate; a layer-2 loop takes the whole broadcast domain down.
+  timeline: P1 if a loop is suspected or the control plane is affected; otherwise P2.
+  resolution_steps:
+  - Find the port or protocol that crossed the threshold
+  - Check for a layer-2 loop (STP events, MAC flaps)
+  - Rate-limit or block the offending source; keep storm control enabled
+  cli_junos:
+  - show ddos-protection protocols violations
+  cli_eos:
+  - show storm-control
+  phases:
+  - name: Diagnose
+    goal: Find the source of the flood.
+    actions:
+    - cli:
+        junos: show ddos-protection protocols violations
+        eos: show storm-control
+        ios: show storm-control
+        frr: ip -s link show
+      expected: Which protocol or port crossed the limit and when
+      note: ''
+    - cli:
+        junos: show interfaces <intf> extensive
+        eos: show interfaces counters rates
+      expected: Which interface carries the flood
+      note: ''
+  - name: Mitigate
+    goal: Contain the port.
+    actions:
+    - cli:
+        any: '# rate-limit or shut the offending access port; keep storm control active'
+      expected: Flood contained to one port
+      note: Identify the host/loop first so a legitimate port is not cut
+  - name: Remediate
+    goal: Fix the cause.
+    actions:
+    - cli:
+        any: '# remove the loop or fix the host NIC/application generating the flood'
+      expected: Counters return to baseline
+      note: ''
+  - name: Verify
+    goal: No violations.
+    actions:
+    - cli:
+        junos: show ddos-protection protocols violations
+        eos: show storm-control
+      expected: No active violations
+      note: ''
+  - name: Optimize
+    goal: Add edge protections.
+    actions:
+    - cli:
+        any: '# set per-port storm-control and edge BPDU guard on all access ports'
+      expected: A single bad host cannot flood the domain
+      note: ''
+  preventive_config:
+  - '# Storm control on every access port; BPDU guard on edge ports'
+  monitoring:
+  - 'Alert: storm-control or DDoS violation on any port'
+  - 'Alert: broadcast rate > 5% of link capacity for 1 min'
+- id: fortinet.firewall.session_table
+  key: session_table
+  vendor: fortinet
+  category: firewall
+  placement: category
+  priority: 250
+  is_default: true
+  severity: critical
+  pattern: session table
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'The firewall session table is full or at its limit. Causes: traffic surge or DDoS, very long session
+    timeouts, or a platform sized below the session count.'
+  remediation_ref: firewall/session_table
+  enabled: true
+  root_cause: 'The firewall session table is full or at its limit. Causes: traffic surge or DDoS, very long session
+    timeouts, or a platform sized below the session count.'
+  risk: New connections are dropped; existing sessions continue.
+  timeline: P1 — identify the top talkers.
+  resolution_steps:
+  - Check session counts and the setup rate
+  - Find top sources/destinations
+  - Shorten idle timeouts for chatty protocols
+  cli_junos: []
+  cli_eos: []
+  phases:
+  - name: Diagnose
+    goal: Measure session pressure.
+    actions:
+    - cli:
+        fortios: diagnose sys session full-stat
+        panos: show session info
+      expected: Session count vs limit, setup rate
+      note: ''
+  - name: Mitigate
+    goal: Find the source.
+    actions:
+    - cli:
+        fortios: diagnose sys session filter src <top-talker>
+        panos: show counter global filter delta yes severity drop
+      expected: Source of the surge identified
+      note: ''
+  - name: Remediate
+    goal: Contain it.
+    actions:
+    - cli:
+        fortios: '# apply DoS policy / shorten session-ttl for the offending service'
+        panos: '# apply a zone protection / DoS protection profile'
+      expected: Session growth contained
+      note: ''
+  - name: Verify
+    goal: Back under limit.
+    actions:
+    - cli:
+        fortios: diagnose sys session full-stat
+        panos: show session info
+      expected: Session count back under limit
+      note: ''
+  - name: Optimize
+    goal: Early warning.
+    actions:
+    - cli:
+        fortios: '# alert on session count at 80 % of platform limit'
+        panos: '# alert on session table utilization at 80 %'
+      expected: Early warning before drops
+      note: ''
+  preventive_config: []
+  monitoring:
+  - 'Alert: session table > 80 % of limit'

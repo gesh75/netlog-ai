@@ -509,6 +509,9 @@ def correlate_entities(
     same_device_window_s: float = 60.0,
     hold_window_s: float = 240.0,
     max_events: int = 2000,
+    changes: Iterable[Any] | None = None,
+    topology: Any = None,
+    include_configured_changes: bool = False,
 ) -> dict[str, Any]:
     """Cluster failure events that share entities into cross-vendor incidents.
 
@@ -658,7 +661,35 @@ def correlate_entities(
         incidents.append(_incident(pool, ordered, root, hosts, vendors, evidence, confidence))
 
     incidents.sort(key=lambda inc: (-inc["device_count"], -inc["event_count"], inc["summary"]))
-    return {"incidents": incidents, "events_considered": len(pool), "dropped": dropped, **note}
+    cand_changes = list(changes) if changes is not None else []
+    if include_configured_changes and not cand_changes and incidents:
+        from ai_log_analyzer.changes import collect_configured_changes
+        all_devs = sorted({d for inc in incidents for d in inc.get("devices", ())})
+        cand_changes = collect_configured_changes(all_devs)
+
+    top_correlated: list[dict[str, Any]] = []
+    if cand_changes:
+        from ai_log_analyzer.changes import correlate_changes
+        seen_ids: set[tuple[str, str]] = set()
+        for inc in incidents:
+            matched = correlate_changes(inc, cand_changes, topology=topology)
+            inc["correlated_changes"] = matched
+            for m in matched:
+                key = (str(m.get("source", "")), str(m.get("change_id", "")))
+                if key not in seen_ids:
+                    seen_ids.add(key)
+                    top_correlated.append(m)
+    else:
+        for inc in incidents:
+            inc["correlated_changes"] = []
+
+    return {
+        "incidents": incidents,
+        "correlated_changes": top_correlated,
+        "events_considered": len(pool),
+        "dropped": dropped,
+        **note,
+    }
 
 
 def _incident(pool, ordered, root, hosts, vendors, evidence, confidence) -> dict[str, Any]:

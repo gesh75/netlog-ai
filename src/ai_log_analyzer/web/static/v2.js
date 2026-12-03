@@ -819,6 +819,44 @@ const NV2 = (() => {
     verifyAudit();
   }
 
+  // ── lazy-load topology vendor bundles ──────────────────────────────────
+  const TOPO_SCRIPTS = [
+    "/static/vendor/cytoscape.min.js",
+    "/static/vendor/elk.bundled.js",
+    "/static/vendor/cytoscape-elk.js",
+  ];
+  let _topoDepsPromise = null;
+
+  function _injectScript(src) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${src}"]`);
+      if (existing) { resolve(); return; }
+      const s = document.createElement("script");
+      s.src = src;
+      s.async = false;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        s.remove();
+        reject(new Error(`Failed to load ${src}`));
+      };
+      document.head.appendChild(s);
+    });
+  }
+
+  function loadTopologyDeps() {
+    if (typeof cytoscape !== "undefined" && typeof ELK !== "undefined") {
+      return Promise.resolve();
+    }
+    if (_topoDepsPromise) return _topoDepsPromise;
+    _topoDepsPromise = TOPO_SCRIPTS
+      .reduce((chain, src) => chain.then(() => _injectScript(src)), Promise.resolve())
+      .catch((err) => {
+        _topoDepsPromise = null;
+        throw err;
+      });
+    return _topoDepsPromise;
+  }
+
   // ── analysis hook (called at the end of app.js render) ───────────────────
   function onAnalysis(r) {
     try { renderIncidents(r); } catch (e) { console.error("incidents render failed", e); }
@@ -839,6 +877,7 @@ const NV2 = (() => {
   return {
     token, setToken, refreshStatus, eventBadges, vendorBadge, etypeBadge, actionRowExtras,
     isBlocked, blockedLine, guardBanner, playbookEvidence, renderEvidence, citedText, renderCopilot,
-    renderIncidents, focusIncident, prefillRemediation, generateRemediation, planCli, showAudit, onAnalysis,
+    renderIncidents, focusIncident, prefillRemediation, generateRemediation, planCli, showAudit,
+    loadTopologyDeps, onAnalysis,
   };
 })();

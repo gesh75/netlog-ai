@@ -23,6 +23,11 @@ bp = Blueprint('core', __name__)
 def index():
     return send_from_directory(str(web_app.STATIC_DIR), "index.html")
 
+
+@bp.route("/static/vendor/<path:filename>")
+def static_vendor(filename: str):
+    return send_from_directory(str(web_app.STATIC_DIR / "vendor"), filename)
+
 # ── Health + LLM control ──────────────────────────────────────────────
 @bp.route("/api/health", methods=["GET"])
 def health():

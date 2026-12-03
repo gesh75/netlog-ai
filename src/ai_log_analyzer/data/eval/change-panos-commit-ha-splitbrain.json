@@ -1,0 +1,37 @@
+{
+  "id": "change-panos-commit-ha-splitbrain",
+  "title": "Change-triggered: PAN-OS HA configuration commit triggers active-active split-brain",
+  "tags": ["change", "paloalto", "ha", "split_brain"],
+  "configs": [
+    {
+      "hostname": "pa-fw-01",
+      "platform": "panos",
+      "config_text": "set deviceconfig high-availability group 1 peer-ip 198.51.100.50\n"
+    }
+  ],
+  "changes": [
+    {
+      "source": "netbox",
+      "change_id": "nb-551",
+      "device": "pa-fw-01",
+      "timestamp": "2026-10-20T16:00:00Z",
+      "author": "fwadmin",
+      "summary": "Update HA1 backup interface on pa-fw-01"
+    }
+  ],
+  "logs": [
+    "2026-10-20T16:04:00Z pa-fw-01 panos-ha: HA split-brain detected: both peers active in group 1",
+    "2026-10-20T16:04:05Z pa-fw-01 panos-ha: HA state changed from active to suspended due to split-brain"
+  ],
+  "expect": {
+    "root": {
+      "description_any": ["Firewall HA split-brain / heartbeat loss"],
+      "devices_any": ["pa-fw-01"]
+    },
+    "top_k": 1,
+    "must_detect": ["Firewall HA split-brain / heartbeat loss"],
+    "correlated_changes": [
+      {"change_id": "nb-551", "min_confidence": "high"}
+    ]
+  }
+}

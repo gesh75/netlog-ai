@@ -26,6 +26,7 @@ def search_fleet(
     devices: list[dict],
     pattern: str,
     case_insensitive: bool = True,
+    correlated_changes: list[dict] | None = None,
 ) -> dict:
     """Search every device's config for the given pattern. Returns a structured report.
 
@@ -73,13 +74,16 @@ def search_fleet(
             "snippets": snippets,
         })
 
-    return {
+    out = {
         "pattern": pattern,
         "total_devices_checked": len(devices),
         "devices_with_matches": len(hits),
         "total_matches": sum(h["match_count"] for h in hits),
         "matches": hits,
     }
+    if correlated_changes is not None:
+        out["correlated_changes"] = list(correlated_changes)
+    return out
 
 
 def fingerprint_finding(finding: dict) -> str | None:

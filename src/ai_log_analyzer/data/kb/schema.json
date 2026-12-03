@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gesh75/netlog-ai/schemas/kb-vendor-pack.schema.json",
+  "title": "netlog-ai Declarative Vendor KB Rule Pack",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "vendor", "rules"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "vendor": {
+      "type": "string",
+      "enum": ["fortinet", "panos", "cisco", "arista", "juniper", "sdwan", "multi"]
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/rule" }
+    }
+  },
+  "$defs": {
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cli", "expected"],
+      "properties": {
+        "cli": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string" }
+        },
+        "expected": { "type": "string", "minLength": 1 },
+        "note": { "type": "string" }
+      }
+    },
+    "phase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "goal", "actions"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": ["Diagnose", "Mitigate", "Remediate", "Verify", "Optimize"]
+        },
+        "goal": { "type": "string", "minLength": 1 },
+        "actions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/action" }
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "vendor",
+        "category",
+        "severity",
+        "pattern",
+        "entity_extractors",
+        "rca_hint",
+        "remediation_ref",
+        "enabled"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]*$" },
+        "key": { "type": "string", "pattern": "^[a-z0-9_][a-z0-9_.-]*$" },
+        "vendor": {
+          "type": "string",
+          "enum": ["fortinet", "panos", "cisco", "arista", "juniper", "sdwan", "multi"]
+        },
+        "category": { "type": "string", "minLength": 1 },
+        "severity": {
+          "type": "string",
+          "enum": ["critical", "high", "medium", "low", "info"]
+        },
+        "placement": { "type": "string", "enum": ["prepend", "category"] },
+        "priority": { "type": "integer", "minimum": 0 },
+        "is_default": { "type": "boolean" },
+        "pattern": { "type": "string", "minLength": 1 },
+        "entity_extractors": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "rca_hint": { "type": "string", "minLength": 1 },
+        "remediation_ref": { "type": "string", "minLength": 1 },
+        "enabled": { "type": "boolean" },
+        "root_cause": { "type": "string", "minLength": 1 },
+        "risk": { "type": "string", "minLength": 1 },
+        "timeline": { "type": "string", "minLength": 1 },
+        "resolution_steps": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "cli_junos": { "type": "array", "items": { "type": "string" } },
+        "cli_eos": { "type": "array", "items": { "type": "string" } },
+        "phases": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/phase" }
+        },
+        "preventive_config": { "type": "array", "items": { "type": "string" } },
+        "monitoring": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

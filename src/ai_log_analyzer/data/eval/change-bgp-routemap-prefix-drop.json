@@ -1,0 +1,37 @@
+{
+  "id": "change-bgp-routemap-prefix-drop",
+  "title": "Change-triggered: BGP route-map commit causes max-prefix and session drop on pe-02",
+  "tags": ["change", "bgp", "frr"],
+  "configs": [
+    {
+      "hostname": "pe-02",
+      "platform": "frr",
+      "config_text": "hostname pe-02\nrouter bgp 65000\n neighbor 192.0.2.10 remote-as 64510\n neighbor 192.0.2.10 maximum-prefix 5000 80\n"
+    }
+  ],
+  "changes": [
+    {
+      "source": "git",
+      "change_id": "chg-bgp-01",
+      "device": "pe-02",
+      "timestamp": "2026-10-20T14:00:00Z",
+      "author": "netops",
+      "summary": "Edit route-map PEER-IN on pe-02"
+    }
+  ],
+  "logs": [
+    "2026-10-20T14:05:00Z pe-02 bgpd[1100]: %MAXPFXEXCEED: No. of IPv4 Unicast prefix received from 192.0.2.10 reaches 5001, max 5000",
+    "2026-10-20T14:05:01Z pe-02 bgpd[1100]: %NOTIFICATION: sent to neighbor 192.0.2.10 6/1 (Cease/Maximum Number of Prefixes Reached)"
+  ],
+  "expect": {
+    "root": {
+      "description_any": ["BGP max-prefix limit exceeded"],
+      "devices_any": ["pe-02"]
+    },
+    "top_k": 1,
+    "must_detect": ["BGP max-prefix limit exceeded"],
+    "correlated_changes": [
+      {"change_id": "chg-bgp-01", "min_confidence": "high"}
+    ]
+  }
+}

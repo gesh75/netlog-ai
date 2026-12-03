@@ -32,6 +32,7 @@ dependencies = [
     "requests>=2.32",
     "python-dotenv>=1.0",
     "gunicorn>=23.0",
+    "pyyaml>=6.0",
     "regex>=2024.7.24",
 ]
 
@@ -74,7 +75,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # Demo bundles ship in the wheel so pip/Docker installs boot with data
-ai_log_analyzer = ["py.typed", "data/samples/*", "data/sites/**/*", "data/eval/*", "web/static/**/*"]
+ai_log_analyzer = ["py.typed", "data/kb/*.json", "data/kb/**/*.yaml", "data/samples/*", "data/sites/**/*", "data/eval/*", "web/static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

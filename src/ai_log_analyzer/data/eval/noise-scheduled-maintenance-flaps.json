@@ -1,0 +1,25 @@
+{
+  "id": "noise-scheduled-maintenance-flaps",
+  "title": "Noise: scheduled maintenance interface bounce on edge-02 must not trigger P1 routing incident",
+  "tags": ["noise", "maintenance", "flap", "cisco_ios"],
+  "configs": [
+    {
+      "hostname": "edge-02",
+      "platform": "ios",
+      "config_text": "hostname edge-02\ninterface GigabitEthernet0/1\n description MAINTENANCE-PORT\n"
+    }
+  ],
+  "logs": [
+    "Oct 20 02:00:01 edge-02 %SYS-5-CONFIG_I: Configured from console by netops on vty0",
+    "Oct 20 02:00:05 edge-02 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
+    "Oct 20 02:00:25 edge-02 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up",
+    "Oct 20 02:00:30 edge-02 %LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet0/1, changed state to up"
+  ],
+  "expect": {
+    "expect_no_p1": true,
+    "must_not_detect": [
+      "BGP peer down / connect failure",
+      "EVPN / VXLAN underlay cascade"
+    ]
+  }
+}

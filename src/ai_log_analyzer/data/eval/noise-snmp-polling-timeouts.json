@@ -1,0 +1,25 @@
+{
+  "id": "noise-snmp-polling-timeouts",
+  "title": "Noise: benign SNMP polling timeouts must not trigger P1 routing or firewall incidents",
+  "tags": ["noise", "snmp", "junos"],
+  "configs": [
+    {
+      "hostname": "dist-01",
+      "platform": "junos",
+      "config_text": "set system host-name dist-01\nset snmp community public authorization read-only\n"
+    }
+  ],
+  "logs": [
+    "Oct 20 03:10:01 dist-01 snmpd[1200]: SNMPD_AUTH_FAILURE: nsa_initial_callback: failed to get varbind from 192.0.2.99",
+    "Oct 20 03:10:15 dist-01 snmpd[1200]: SNMP polling timeout from NMS 192.0.2.99 (retries exhausted)",
+    "Oct 20 03:10:30 dist-01 sshd[1201]: Accepted publickey for monitor from 192.0.2.99 port 51200 ssh2"
+  ],
+  "expect": {
+    "expect_no_p1": true,
+    "must_not_detect": [
+      "BGP peer down / connect failure",
+      "OSPF adjacency down / neighbor lost",
+      "Firewall HA failover / state change"
+    ]
+  }
+}

@@ -1,0 +1,336 @@
+version: 1
+vendor: panos
+rules:
+- id: panos.vpn.ike_phase1
+  key: ike_phase1
+  vendor: panos
+  category: vpn
+  placement: prepend
+  priority: 100
+  severity: critical
+  pattern: phase 1
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'IKE Phase 1 (IKE SA) could not be negotiated. Typical causes: (1) proposal mismatch (encryption/integrity/DH
+    group/lifetime), (2) pre-shared key or certificate/ID mismatch, (3) UDP 500/4500 blocked or NAT-T not negotiated,
+    (4) peer gateway unreachable over the underlay (ISP or SD-WAN member out of SLA), (5) IKE version mismatch (v1
+    vs v2).'
+  remediation_ref: vpn/ike_phase1
+  enabled: true
+  root_cause: 'IKE Phase 1 (IKE SA) could not be negotiated. Typical causes: (1) proposal mismatch (encryption/integrity/DH
+    group/lifetime), (2) pre-shared key or certificate/ID mismatch, (3) UDP 500/4500 blocked or NAT-T not negotiated,
+    (4) peer gateway unreachable over the underlay (ISP or SD-WAN member out of SLA), (5) IKE version mismatch (v1
+    vs v2).'
+  risk: No IKE SA → no IPsec SA → tunnel down; routing over the tunnel (BGP/OSPF) times out and the remote site
+    is isolated if this is its only path.
+  timeline: P1 — confirm underlay reachability and compare both peers' Phase 1 proposals now.
+  resolution_steps:
+  - Confirm the peer's public IP answers on UDP 500/4500 from this gateway
+  - Compare Phase 1 proposals, DH groups, lifetimes and IKE version on both peers
+  - Check PSK / certificate validity and local/remote IDs
+  - Check whether the egress interface (SD-WAN member / ISP) is out of SLA
+  - Read the IKE debug for the exact failure reason (no proposal chosen, auth failed, timeout)
+  cli_junos:
+  - show security ike security-associations
+  - show security ike security-associations detail
+  - show log kmd | last 50
+  cli_eos:
+  - show ip security connection
+  - show ip security connection detail
+  phases:
+  - name: Diagnose
+    goal: Find which side rejects Phase 1 and why.
+    actions:
+    - cli:
+        fortios: diagnose vpn ike gateway list name <tunnel>
+        panos: show vpn ike-sa gateway <ike-gateway>
+        junos: show security ike security-associations detail
+      expected: IKE SA present for the peer
+      note: No SA listed = Phase 1 never completed
+    - cli:
+        fortios: diagnose vpn ike log-filter dst-addr4 <peer-ip>
+        panos: less mp-log ikemgr.log
+        junos: show log kmd | match <peer-ip>
+      expected: Exact negotiation failure reason
+      note: 'FortiOS: follow with ''diagnose debug application ike -1'' and ''diagnose debug enable''; 7.4+ uses
+        ''diagnose vpn ike log filter rem-addr4''. Disable debug afterwards.'
+  - name: Mitigate
+    goal: Prove the underlay path is healthy.
+    actions:
+    - cli:
+        fortios: execute ping <peer-ip>
+        panos: ping source <local-ip> host <peer-ip>
+        junos: ping <peer-ip> source <local-ip> count 5
+      expected: Peer reachable over the underlay
+      note: If unreachable, fix the transport (ISP/SD-WAN) first
+  - name: Remediate
+    goal: Align Phase 1 parameters on both peers.
+    actions:
+    - cli:
+        fortios: "config vpn ipsec phase1-interface\n edit <tunnel>\n show"
+        panos: show network ike gateway <ike-gateway>
+        junos: show configuration security ike
+      expected: Proposals/IDs identical on both peers
+      note: Align proposals on both sides in a change window
+  - name: Verify
+    goal: Tunnel and SAs established.
+    actions:
+    - cli:
+        fortios: get vpn ipsec tunnel summary
+        panos: show vpn flow
+        junos: show security ipsec security-associations
+      expected: Tunnel up, SA counters incrementing
+      note: ''
+  - name: Optimize
+    goal: Fast dead-peer detection and proposal hygiene.
+    actions:
+    - cli:
+        fortios: "config vpn ipsec phase1-interface\n edit <tunnel>\n set dpd on-idle\n set dpd-retryinterval 10\n\
+          \ next\nend"
+        panos: set network ike gateway <ike-gateway> protocol ikev2 dpd enable yes
+        junos: set security ike gateway <gw> dead-peer-detection probe-idle-tunnel
+      expected: DPD detects a dead peer within seconds, not minutes
+      note: ''
+  preventive_config:
+  - '# Keep one modern proposal set on both peers (e.g. AES-256-GCM / SHA-256 / DH group 20-21)'
+  - '# Enable DPD on both peers so a dead path is detected in seconds'
+  monitoring:
+  - 'Alert: IKE Phase 1 failure for the same peer > 3 times in 5 min'
+  - 'Track: tunnel state per peer; page when down > 60 s on a single-path site'
+- id: panos.vpn.ike_phase2
+  key: ike_phase2
+  vendor: panos
+  category: vpn
+  placement: prepend
+  priority: 110
+  severity: critical
+  pattern: phase 2
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'IKE Phase 1 is up but the IPsec (Phase 2 / CHILD SA) negotiation fails. Typical causes: (1) traffic-selector
+    / proxy-ID mismatch, (2) transform set or PFS group mismatch, (3) lifetime mismatch, (4) peer rekey collision.'
+  remediation_ref: vpn/ike_phase2
+  enabled: true
+  root_cause: 'IKE Phase 1 is up but the IPsec (Phase 2 / CHILD SA) negotiation fails. Typical causes: (1) traffic-selector
+    / proxy-ID mismatch, (2) transform set or PFS group mismatch, (3) lifetime mismatch, (4) peer rekey collision.'
+  risk: Tunnel shows up at IKE level but carries no traffic for the mismatched selectors; routing protocols over
+    the tunnel drop.
+  timeline: P1 — compare Phase 2 selectors and PFS on both peers.
+  resolution_steps:
+  - Compare local/remote traffic selectors (proxy-IDs) on both peers
+  - Compare Phase 2 proposals and PFS group
+  - Check rekey timers and lifetimes
+  cli_junos:
+  - show security ipsec security-associations detail
+  - show log kmd | last 50
+  cli_eos:
+  - show ip security policy
+  phases:
+  - name: Diagnose
+    goal: Identify the mismatched selector or transform.
+    actions:
+    - cli:
+        fortios: diagnose vpn tunnel list name <tunnel>
+        panos: show vpn ipsec-sa tunnel <tunnel>
+        junos: show security ipsec security-associations detail
+      expected: Phase 2 SA for each selector pair
+      note: Missing SA for one selector = proxy-ID mismatch
+  - name: Mitigate
+    goal: Renegotiate only the affected SA.
+    actions:
+    - cli:
+        fortios: execute vpn ipsec tunnel up <phase2-name>
+        panos: test vpn ipsec-sa tunnel <tunnel>
+        junos: clear security ipsec security-associations index <index>
+      expected: Fresh Phase 2 negotiation
+      note: Clears only the affected SA — confirm the index first
+  - name: Remediate
+    goal: Align Phase 2 parameters.
+    actions:
+    - cli:
+        fortios: "config vpn ipsec phase2-interface\n edit <phase2-name>\n show"
+        panos: show network tunnel ipsec <tunnel>
+        junos: show configuration security ipsec
+      expected: Selectors, transforms and PFS identical on both peers
+      note: ''
+  - name: Verify
+    goal: Traffic flowing through the SA.
+    actions:
+    - cli:
+        fortios: get vpn ipsec tunnel summary
+        panos: show vpn ipsec-sa tunnel <tunnel>
+        junos: show security ipsec statistics
+      expected: Encrypt/decrypt counters increasing
+      note: ''
+  - name: Optimize
+    goal: Reduce selector sprawl.
+    actions:
+    - cli:
+        fortios: '# use 0.0.0.0/0 selectors with route-based VPN where policy allows'
+        panos: '# prefer route-based tunnels with a single 0.0.0.0/0 proxy-ID pair'
+        junos: '# prefer route-based st0 tunnels over policy-based selectors'
+      expected: Fewer selector pairs to drift out of sync
+      note: ''
+  preventive_config:
+  - '# Route-based VPN with a single any/any selector pair avoids proxy-ID drift'
+  monitoring:
+  - 'Alert: Phase 2 failure with Phase 1 up for > 2 min'
+- id: panos.vpn.dpd
+  key: dpd
+  vendor: panos
+  category: vpn
+  placement: prepend
+  priority: 120
+  severity: critical
+  pattern: dpd|dead peer
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'Dead Peer Detection declared the IPsec peer dead: DPD probes went unanswered. The peer is down, its
+    public path is broken, or the probes are being dropped (NAT/ISP).'
+  remediation_ref: vpn/dpd
+  enabled: true
+  root_cause: 'Dead Peer Detection declared the IPsec peer dead: DPD probes went unanswered. The peer is down, its
+    public path is broken, or the probes are being dropped (NAT/ISP).'
+  risk: Tunnel torn down; anything routed over it fails over or blackholes.
+  timeline: P1 — check the underlay and the peer device.
+  resolution_steps:
+  - Check reachability of the peer public IP
+  - Check the egress member's SLA
+  - Check the peer device health
+  cli_junos:
+  - show security ike security-associations
+  - show log kmd | last 50
+  cli_eos:
+  - show ip security connection
+  phases:
+  - name: Diagnose
+    goal: Confirm the peer is really unreachable.
+    actions:
+    - cli:
+        fortios: diagnose vpn ike gateway list name <tunnel>
+        panos: show vpn ike-sa gateway <ike-gateway>
+        junos: show security ike security-associations
+      expected: DPD counters / SA state
+      note: ''
+  - name: Mitigate
+    goal: Move traffic to a healthy path.
+    actions:
+    - cli:
+        fortios: diagnose sys sdwan health-check
+        panos: show routing route
+        junos: show route <peer-ip>
+      expected: A healthy alternate path exists
+      note: ''
+  - name: Remediate
+    goal: Restore the underlay / peer.
+    actions:
+    - cli:
+        fortios: execute ping <peer-ip>
+        panos: ping host <peer-ip>
+        junos: ping <peer-ip> count 5
+      expected: Peer reachable once the underlay recovers
+      note: ''
+  - name: Verify
+    goal: Tunnel back up.
+    actions:
+    - cli:
+        fortios: get vpn ipsec tunnel summary
+        panos: show vpn flow
+        junos: show security ipsec security-associations
+      expected: Tunnel re-established
+      note: ''
+  - name: Optimize
+    goal: Monitor the tunnel actively.
+    actions:
+    - cli:
+        fortios: '# pair DPD with SD-WAN health-checks so traffic moves before the tunnel dies'
+        panos: '# enable tunnel monitoring with a monitor profile (fail-over action)'
+        junos: set security ipsec vpn <vpn> vpn-monitor
+      expected: Faster, controlled failover
+      note: ''
+  preventive_config: []
+  monitoring:
+  - 'Alert: DPD failure on a single-path site'
+- id: panos.redundancy.fw_split_brain
+  key: fw_split_brain
+  vendor: panos
+  category: redundancy
+  placement: prepend
+  priority: 130
+  severity: critical
+  pattern: split-brain|heartbeat
+  entity_extractors:
+  - hostname
+  - interface
+  - peer_ip
+  rca_hint: 'The firewall HA pair lost its heartbeat/HA1 control link and both members may consider themselves active
+    (split-brain). Causes: heartbeat cabling/switch failure, HA interface down, or a member hung.'
+  remediation_ref: redundancy/fw_split_brain
+  enabled: true
+  root_cause: 'The firewall HA pair lost its heartbeat/HA1 control link and both members may consider themselves
+    active (split-brain). Causes: heartbeat cabling/switch failure, HA interface down, or a member hung.'
+  risk: Two active firewalls → duplicate IP/MAC on data interfaces, asymmetric sessions, ARP flapping and outages
+    until one member is forced passive.
+  timeline: P1 — isolate immediately.
+  resolution_steps:
+  - Confirm both members' HA state
+  - Restore heartbeat / HA1 links (use two, on separate paths)
+  - Force the wrong member to passive/standby
+  cli_junos: []
+  cli_eos: []
+  phases:
+  - name: Diagnose
+    goal: Confirm the dual-active state.
+    actions:
+    - cli:
+        fortios: get system ha status
+        panos: show high-availability state
+      expected: Exactly one primary/active member
+      note: ''
+    - cli:
+        fortios: diagnose sys ha status
+        panos: show high-availability all
+      expected: Heartbeat / HA1 link state and last failure reason
+      note: ''
+  - name: Mitigate
+    goal: Force one member out of service.
+    actions:
+    - cli:
+        fortios: '# from the member that must stand down: execute ha manage <index> <admin> then shut its data ports'
+        panos: request high-availability state suspend
+      expected: Only one member forwarding
+      note: Run on the member that should NOT own traffic
+  - name: Remediate
+    goal: Fix heartbeat and re-sync.
+    actions:
+    - cli:
+        fortios: diagnose sys ha checksum cluster
+        panos: show high-availability path-monitoring
+      expected: Configs in sync; heartbeat path fixed
+      note: ''
+  - name: Verify
+    goal: Normal active/passive state.
+    actions:
+    - cli:
+        fortios: get system ha status
+        panos: show high-availability state
+      expected: One active, one passive, heartbeat up
+      note: ''
+  - name: Optimize
+    goal: Redundant heartbeat links.
+    actions:
+    - cli:
+        fortios: "config system ha\n set hbdev \"<port-a>\" 50 \"<port-b>\" 50\nend"
+        panos: '# configure HA1 backup link and heartbeat backup over management'
+      expected: Redundant heartbeat paths
+      note: ''
+  preventive_config: []
+  monitoring:
+  - 'Alert: HA heartbeat lost on any link'
+  - 'Alert: both members report active'

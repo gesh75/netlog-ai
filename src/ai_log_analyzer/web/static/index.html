@@ -2014,17 +2014,10 @@
   </section>
 </main>
 
-<!-- `defer` keeps execution order (cytoscape → elkjs → cytoscape-elk → v2.js → app.js);
+<!-- `defer` keeps execution order (v2.js → app.js);
      v2.js must run first because it attaches the API token to every /api/ call.
-     while letting the parser work uninterrupted. All scripts run after
-     DOMContentLoaded, which the app's init handler already expects.
-     - cytoscape is the topology engine (D3 was dropped — app.js never used it).
-     - elkjs must load before cytoscape-elk (which registers the adapter).
-     - vendored locally (cytoscape@3.30.4, elkjs@0.9.3, cytoscape-elk@2.2.0)
-       so the topology tab works fully air-gapped. -->
-<script src="vendor/cytoscape.min.js" defer></script>
-<script src="vendor/elk.bundled.js" defer></script>
-<script src="vendor/cytoscape-elk.js" defer></script>
+     Topology dependencies (cytoscape@3.30.4, elkjs@0.9.3, cytoscape-elk@2.2.0)
+     are lazy-loaded on demand by NV2.loadTopologyDeps() when Topology opens. -->
 <script src="v2.js" defer></script>
 <script src="app.js" defer></script>
 </body>

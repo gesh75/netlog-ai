@@ -707,7 +707,12 @@ def blast_radius(
     }
 
 
-def change_window(events: Iterable[ClassifiedEvent]) -> dict[str, Any]:
+def change_window(
+    events: Iterable[ClassifiedEvent],
+    *,
+    external_changes: Iterable[Any] | None = None,
+    topology: Any = None,
+) -> dict[str, Any]:
     """Detect a configuration-commit sitting inside the same incident window.
 
     A hit is a strong hint the outage is change-induced until proven otherwise.
@@ -729,11 +734,17 @@ def change_window(events: Iterable[ClassifiedEvent]) -> dict[str, Any]:
             devices.append(e.hostname)
         if e.sample_message and len(samples) < 4:
             samples.append(e.sample_message[:200])
+    correlated: list[dict[str, Any]] = []
+    if external_changes:
+        from ai_log_analyzer.changes import correlate_changes
+        inc = {"devices": devices, "timestamp": getattr(hits[0], "timestamp", "") if hits else ""}
+        correlated = correlate_changes(inc, external_changes, topology=topology)
     return {
         "detected": bool(hits),
         "count": len(hits),
         "devices": devices,
         "samples": samples,
+        "correlated_changes": correlated,
     }
 
 

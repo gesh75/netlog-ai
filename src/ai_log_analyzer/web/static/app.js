@@ -2123,6 +2123,15 @@ function _edgeTooltip(e, layer) {
 }
 
 async function _renderCytoscape() {
+  if (typeof cytoscape === "undefined" && typeof NV2 !== "undefined" && NV2.loadTopologyDeps) {
+    setStatus("Topology: loading graph libraries…");
+    try {
+      await NV2.loadTopologyDeps();
+    } catch (e) {
+      setStatus("Topology error: " + e.message);
+      return;
+    }
+  }
   if (typeof cytoscape === "undefined") {
     setStatus("Cytoscape not loaded — refresh the page.");
     return;

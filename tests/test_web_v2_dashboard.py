@@ -171,3 +171,23 @@ def test_unsupported_export_still_returns_the_plan_for_the_cli_view(client):
     body = r.get_json()
     assert r.status_code == 400 and body["ok"] is False
     assert "vManage" in body["error"] and body["plan"]["device"] == "vedge-br02"
+
+
+def test_topology_vendor_assets_are_lazy_loaded(client):
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    for asset in ("cytoscape.min.js", "elk.bundled.js", "cytoscape-elk.js"):
+        assert f'src="vendor/{asset}"' not in html
+        assert f'src="/static/vendor/{asset}"' not in html
+
+    v2_js = (STATIC / "v2.js").read_text(encoding="utf-8")
+    assert "loadTopologyDeps" in v2_js
+    for asset in ("/static/vendor/cytoscape.min.js", "/static/vendor/elk.bundled.js", "/static/vendor/cytoscape-elk.js"):
+        assert asset in v2_js
+
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "loadTopologyDeps" in app_js
+
+    # Verify the /static/vendor/... routes actually serve the vendored scripts
+    resp = client.get("/static/vendor/cytoscape.min.js")
+    assert resp.status_code == 200 and len(resp.data) > 1000
+

@@ -1,0 +1,41 @@
+{
+  "id": "change-fortigate-vpn-policy-cascade",
+  "title": "Change-triggered: FortiGate VPN proposal edit drops IPsec Phase 1 and BGP overlay",
+  "tags": ["change", "fortinet", "ipsec", "bgp"],
+  "configs": [
+    {
+      "hostname": "fgt-br-01",
+      "platform": "fortios",
+      "config_text": "config vpn ipsec phase1-interface\n edit TO-DC\n set interface wan1\n set remote-gw 203.0.113.20\n next\nend\n"
+    }
+  ],
+  "changes": [
+    {
+      "source": "servicenow",
+      "change_id": "CHG0099123",
+      "device": "fgt-br-01",
+      "timestamp": "2026-10-20T15:00:00Z",
+      "author": "secops",
+      "summary": "Modify IPsec phase1 proposal on fgt-br-01"
+    }
+  ],
+  "logs": [
+    "<189>date=2026-10-20 time=15:04:00 devname=\"fgt-br-01\" devid=\"FG100FTK19000002\" tz=\"+0000\" vd=\"root\" logid=\"0101037124\" type=\"event\" subtype=\"vpn\" level=\"error\" logdesc=\"IPsec phase 1 error\" msg=\"IPsec phase 1 error\" action=\"negotiate\" remip=203.0.113.20 locip=198.51.100.30 outintf=\"wan1\" vpntunnel=\"TO-DC\" status=\"negotiate_error\" reason=\"peer SA proposal not match local policy\"",
+    "<189>date=2026-10-20 time=15:04:05 devname=\"fgt-br-01\" devid=\"FG100FTK19000002\" tz=\"+0000\" vd=\"root\" logid=\"0101037138\" type=\"event\" subtype=\"vpn\" level=\"notice\" logdesc=\"IPsec connection status changed\" msg=\"IPsec connection status change\" action=\"tunnel-down\" vpntunnel=\"TO-DC\"",
+    "<189>date=2026-10-20 time=15:05:10 devname=\"fgt-br-01\" devid=\"FG100FTK19000002\" tz=\"+0000\" vd=\"root\" logid=\"0103020300\" type=\"event\" subtype=\"router\" level=\"warning\" logdesc=\"BGP neighbor status changed\" msg=\"BGP: %BGP-5-ADJCHANGE: neighbor 169.254.20.1 Down Hold Timer Expired\""
+  ],
+  "expect": {
+    "root": {
+      "description_any": ["IPsec IKE Phase 1 negotiation failure"],
+      "devices_any": ["fgt-br-01"]
+    },
+    "top_k": 1,
+    "must_detect": [
+      "IPsec IKE Phase 1 negotiation failure",
+      "BGP hold timer expired"
+    ],
+    "correlated_changes": [
+      {"change_id": "CHG0099123", "min_confidence": "high"}
+    ]
+  }
+}

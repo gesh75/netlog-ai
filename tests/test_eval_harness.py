@@ -19,9 +19,10 @@ def cases():
 
 
 def test_bundled_cases_cover_the_target_scenarios(cases):
+    assert len(cases) >= 15
     tags = {t for c in cases.values() for t in c.get("tags", [])}
-    assert {"evpn", "bgp", "leak", "flap", "fortinet", "sdwan", "ipsec", "paloalto", "ha"} <= tags
-    assert all(c.get("expect", {}).get("root") for c in cases.values())
+    assert {"evpn", "bgp", "leak", "flap", "fortinet", "sdwan", "ipsec", "paloalto", "ha", "noise", "change", "clock_skew", "partial_logs"} <= tags
+    assert all(c.get("expect", {}).get("root") or c.get("expect", {}).get("expect_no_p1") for c in cases.values())
 
 
 def test_every_golden_incident_passes(cases):
@@ -29,7 +30,8 @@ def test_every_golden_incident_passes(cases):
     assert report["failing"] == [], [(r["id"], r["notes"]) for r in report["results"] if r["id"] in report["failing"]]
     assert report["scores"] == {"rca": 1.0, "detokenize": 1.0, "guardrail": 1.0, "evidence": 1.0, "overall": 1.0}
     for r in report["results"]:
-        assert r["playbook_quality"] >= 7.0, (r["id"], r["playbook_quality"])
+        if r["playbook_quality"] is not None:
+            assert r["playbook_quality"] >= 7.0, (r["id"], r["playbook_quality"])
 
 
 def test_rca_dimension_catches_a_wrong_root_and_missed_alerts(cases):
@@ -90,4 +92,4 @@ def test_cli_golden_gate(monkeypatch, capsys):
         cli.main()
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    assert "Golden incidents : 4" in out and "overall=1.00" in out
+    assert "Golden incidents : 15" in out and "overall=1.00" in out

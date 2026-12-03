@@ -89,6 +89,18 @@ def to_markdown_site(result: dict) -> str:
             out.append(f"- {m}")
         out.append("")
 
+    changes_list = result.get("correlated_changes") or []
+    if changes_list:
+        out.append(f"## Correlated Changes ({len(changes_list)})")
+        out.append("")
+        for ch in changes_list:
+            out.append(
+                f"- **[{ch.get('confidence', '?').upper()}]** `{ch.get('source', '')}` "
+                f"`{ch.get('change_id', '')}` on `{ch.get('device', '')}` "
+                f"({ch.get('timestamp', '')}): {ch.get('summary', '')}"
+            )
+        out.append("")
+
     return "\n".join(out)
 
 
@@ -196,6 +208,18 @@ def to_html_site(result: dict, mermaid_diagram: str | None = None) -> str:
         items = "".join(f"<li>{html.escape(m)}</li>" for m in result["monitoring_gaps"])
         mons_html = f"<h2>Monitoring Gaps</h2><ul>{items}</ul>"
 
+    changes_html = ""
+    if result.get("correlated_changes"):
+        c_items = "".join(
+            f"<li><strong>[{html.escape(str(c.get('confidence', '?')).upper())}]</strong> "
+            f"<code>{html.escape(str(c.get('source', '')))}</code> "
+            f"<code>{html.escape(str(c.get('change_id', '')))}</code> on "
+            f"<code>{html.escape(str(c.get('device', '')))}</code>: "
+            f"{html.escape(str(c.get('summary', '')))}</li>"
+            for c in result["correlated_changes"]
+        )
+        changes_html = f"<h2>Correlated Changes</h2><ul>{c_items}</ul>"
+
     topo_html = ""
     if topo.get("devices_seen"):
         topo_html = (f"<h2>Topology</h2>"
@@ -251,6 +275,7 @@ def to_html_site(result: dict, mermaid_diagram: str | None = None) -> str:
 {diagram_html}
 <h2>Findings ({len(findings)})</h2>
 {''.join(findings_html) if findings_html else '<p>No findings.</p>'}
+{changes_html}
 {mons_html}
 </body></html>"""
 
