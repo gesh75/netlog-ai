@@ -15,6 +15,7 @@ loose semantic versioning.
 - **High-Volume Log Archive (DuckDB + Parquet):** Added optional analytical archive (`log_archive.py`, extra `analytics`) with parameterized SQL queries and retention pruning while keeping SQLite for operational state.
 - **Streaming Telemetry & Flow Anomalies:** Added `gnmi_flow.py` for OpenConfig/gNMI notifications and NetFlow/IPFIX/sFlow anomaly detection (drop spikes, microbursts, asymmetric shifts).
 - **GitOps Remediation & Pre-Change Validation:** Added `gitops_remediation.py` (Ansible/Nornir/Terraform bundles + rollback plans + safe local git branch prep) gated by `prechange_validator.py` (static lockout/loop checks + optional Batfish dry-run).
+- **Production Hardening (Phase 4):** Added prefix-preserving IPv4 pseudonymization (`sanitize.py` / `sanitize_vault.py`), SQLite-backed durable `DeliveryQueue` / DLQ (`delivery_queue.py`), `/healthz` + `/readyz` readiness probes, expanded Prometheus metrics, and `scripts/bench_ingest.py` throughput/cProfile harness.
 - **Expanded Eval Harness:** Grew `data/eval/` from 4 to 15 deterministic multi-vendor scenarios covering noise storms, NTP clock skew, partial logs, change-triggered outages, and cross-vendor cascades.
 
 ### Changed
