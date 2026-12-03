@@ -997,6 +997,32 @@ def _build_server():
         )
         return {"ok": True, **result.to_dict()}
 
+    @tool(read_only=True, idempotent=True, open_world=True)
+    def verify_incident_hypothesis(
+        device: str,
+        hypothesis: str,
+        vendor: str = "generic",
+        command: str = "",
+    ) -> dict[str, Any]:
+        """Run a strictly read-only diagnostic probe to verify an incident hypothesis.
+
+        Enforces the per-vendor read-only command allowlist and returns
+        ``live_verification`` evidence (command, sanitized output, verdict).
+        Fail-closed when NETLOG_LIVE_PROBE_ENABLED is not enabled.
+        """
+        from ai_log_analyzer import live_probe
+
+        try:
+            ver = live_probe.verify_incident_hypothesis(
+                device,
+                hypothesis,
+                vendor=vendor,
+                command=command,
+            )
+            return {"ok": ver["ok"], "live_verification": ver}
+        except live_probe.UnsafeProbeCommandError as exc:
+            return {"ok": False, "error": str(exc)}
+
     return mcp
 
 

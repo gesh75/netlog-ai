@@ -3,9 +3,11 @@ from ai_log_analyzer.web.blueprints import (
     admin,
     analysis,
     auth,
+    chatops,
     core,
     incidents,
     llm,
+    otlp,
     rag,
     remediation,
     sites,
@@ -13,4 +15,4 @@ from ai_log_analyzer.web.blueprints import (
     triage,
 )
 
-__all__ = ['admin', 'analysis', 'auth', 'core', 'incidents', 'llm', 'rag', 'remediation', 'sites', 'sources', 'triage']
+__all__ = ['admin', 'analysis', 'auth', 'chatops', 'core', 'incidents', 'llm', 'otlp', 'rag', 'remediation', 'sites', 'sources', 'triage']

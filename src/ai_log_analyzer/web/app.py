@@ -578,14 +578,22 @@ def create_app() -> Flask:
         sources,
         triage,
     )
+    from ai_log_analyzer.web.blueprints import (
+        chatops as chatops_bp,
+    )
     from ai_log_analyzer.web.blueprints import llm as llm_bp
+    from ai_log_analyzer.web.blueprints import (
+        otlp as otlp_bp,
+    )
     app.register_blueprint(admin.bp)
     app.register_blueprint(analysis.bp)
     app.register_blueprint(auth.bp)
+    app.register_blueprint(chatops_bp.bp)
     app.register_blueprint(core.bp)
     app.register_blueprint(incidents.bp)
     app.register_blueprint(llm_bp.bp)
     app.register_blueprint(metrics.bp)
+    app.register_blueprint(otlp_bp.bp)
     app.register_blueprint(rag.bp)
     app.register_blueprint(remediation.bp)
     app.register_blueprint(sites.bp)

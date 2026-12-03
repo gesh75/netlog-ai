@@ -32,9 +32,11 @@ _ENV_PREFIX = "NETLOG_SOURCE_"
 def _register_builtin_sources() -> None:
     """Import built-in connectors so they self-register on the shared registry."""
     from ai_log_analyzer.sources import (  # noqa: F401
+        cloud_sase,
         kibana,
         librenms,
         loki,
+        otlp,
         servicenow,
         snmp,
         solarwinds,

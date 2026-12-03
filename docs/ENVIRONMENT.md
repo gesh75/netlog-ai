@@ -157,6 +157,14 @@ tokenization) are shared across workers through the state DB, API keys never are
 | `AI_LOG_ANALYZER_WEBHOOK_URL` | unset | Alert webhook target (required by the `webhook` sink). **Security:** server-side request to an operator-supplied URL; use `https://`. |
 | `AI_LOG_ANALYZER_WEBHOOK_MIN_SEVERITY` | `high` | `critical`, `high`, `medium` or `low`. |
 | `AI_LOG_ANALYZER_WEBHOOK_FORMAT` | `generic` | `generic` or `slack`. |
+| `NETLOG_SLACK_SIGNING_SECRET` | unset | Slack signing secret for `/api/chatops/slack/interactions` HMAC-SHA256 verification (fail-closed `503` when unset). |
+| `NETLOG_TEAMS_HMAC_SECRET` | unset | Microsoft Teams HMAC-SHA256 secret for `/api/chatops/teams/interactions` verification (fail-closed `503` when unset). |
+| `NETLOG_OTLP_ENABLED` | `0` | Opt-in flag (`1`/`true`) enabling the `/v1/logs` OTLP/HTTP JSON receiver (`503` when disabled). |
+| `NETLOG_OTLP_TOKEN` | unset | Optional bearer token required on `/v1/logs` when set (`401` on mismatch). |
+| `NETLOG_OTLP_MAX_BYTES` | `1048576` | Maximum `/v1/logs` request body size in bytes (`413` + backpressure counter on overflow). |
+| `NETLOG_OTLP_MAX_EVENTS` | `10000` | Bounded ring-buffer capacity for ingested OTLP log events. |
+| `NETLOG_LIVE_PROBE_ENABLED` | `0` | Opt-in flag (`1`/`true`) enabling strictly read-only live diagnostic probing (fail-closed when unset). |
+| `NETLOG_LIVE_PROBE_MCP_URL` | unset | Optional remote MCP/probe endpoint URL for read-only live verification (validated via SSRF outbound guard). |
 
 ## Log sources
 

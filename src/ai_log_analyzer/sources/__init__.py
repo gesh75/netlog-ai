@@ -21,9 +21,11 @@ from __future__ import annotations
 # Trigger self-registration of all built-in connectors. Import order matters
 # only for which alias wins when there are duplicates — currently none.
 from ai_log_analyzer.sources import (  # noqa: F401,E402
+    cloud_sase,
     kibana,
     librenms,
     loki,
+    otlp,
     servicenow,
     snmp,
     solarwinds,

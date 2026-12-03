@@ -113,6 +113,7 @@ class TriageConfig:
     sink_breaker_threshold: int = 5      # consecutive failures that open a sink's circuit breaker
     pending_ttl_s: float = 86_400.0      # give up on an undeliverable incident after this long
     retention_days: float = 30.0         # prune resolved ticket rows older than this (0 = keep)
+    verify_with_live_probe: bool = False # opt-in read-only live diagnostic verification
 
     @classmethod
     def from_env(cls) -> TriageConfig:
@@ -130,6 +131,8 @@ class TriageConfig:
                           if s.strip()),
             tick_budget_s=_env_float("AI_LOG_ANALYZER_TRIAGE_TICK_BUDGET_S", 10.0),
             retention_days=_env_float("AI_LOG_ANALYZER_TRIAGE_RETENTION_DAYS", 30.0),
+            verify_with_live_probe=(e("NETLOG_LIVE_PROBE_ENABLED", "") or "").strip().lower()
+            in ("1", "true", "yes", "on"),
         )
 
 
@@ -578,6 +581,20 @@ class StreamingTriageWorker:
                 attachments["Automation export"] = f"Not exported: {exc}"
         if c.get("related"):
             attachments["Related alerts"] = "\n".join(f"- {r}" for r in c["related"][:20])
+        if self.config.verify_with_live_probe:
+            from ai_log_analyzer import live_probe
+            try:
+                ver = live_probe.verify_incident_hypothesis(
+                    c["root_device"],
+                    c["description"],
+                    vendor=c.get("vendor") or "generic",
+                )
+                attachments["Live verification"] = (
+                    f"**Verdict:** {ver['verdict']} (`{ver['command']}`)\n"
+                    + (f"```\n{ver['output'][:500]}\n```" if ver.get("output") else f"Note: {ver.get('error', '')}")
+                )
+            except Exception as exc:
+                attachments["Live verification"] = f"Skipped: {exc}"
         return TriageIncidentPayload(
             site=self.config.site, root_device=c["root_device"], root_layer=c["layer"],
             root_interface=c["interface"],
