@@ -199,6 +199,7 @@ def test_mtti_network_clean_proof_and_templates() -> None:
         device="leaf-01",
         vrf="PROD",
         incident_id="INC0099111",
+        netbox={"leaf-01": {"site": "iad-dc1"}},
     )
     assert proof["verdict"] == "NETWORK_CLEAN"
     assert all(chk["status"] == "pass" for chk in proof["proof_checks"].values())

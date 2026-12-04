@@ -39,6 +39,10 @@ def _clean(value: Any) -> str:
     return sanitize(str(value or ""), mask_pii=True)[0]
 
 
+def _dict_or_empty(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _slack_escape(value: Any) -> str:
     return _clean(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -154,14 +158,14 @@ def parse_slack_payload(raw_body: bytes, content_type: str = "") -> dict[str, An
         or (raw_value if isinstance(raw_value, str) and not raw_value.strip().startswith("{") else "")
         or ""
     ).strip()
-    user_obj = data.get("user") if isinstance(data.get("user"), dict) else {}
+    user_obj = _dict_or_empty(data.get("user"))
     actor_name = str(user_obj.get("username") or user_obj.get("name") or user_obj.get("id") or "slack-user")
     return {
         "platform": "slack",
         "action": action,
         "incident_id": incident_id,
         "actor": actor_name,
-        "context": {**data.get("context", {}), **ctx} if isinstance(data.get("context"), dict) else ctx,
+        "context": {**_dict_or_empty(data.get("context")), **ctx},
     }
 
 
@@ -170,12 +174,12 @@ def parse_teams_payload(raw_body: bytes) -> dict[str, Any]:
     data = json.loads(raw_body.decode("utf-8", errors="replace") or "{}")
     if not isinstance(data, dict):
         raise ValueError("invalid Teams payload")
-    value = data.get("value") if isinstance(data.get("value"), dict) else {}
+    value = _dict_or_empty(data.get("value"))
     action = str(value.get("action") or data.get("action") or "").strip()
     incident_id = str(value.get("incident_id") or data.get("incident_id") or "").strip()
-    from_obj = data.get("from") if isinstance(data.get("from"), dict) else {}
+    from_obj = _dict_or_empty(data.get("from"))
     actor_name = str(from_obj.get("name") or from_obj.get("id") or data.get("user") or "teams-user")
-    ctx = data.get("context") if isinstance(data.get("context"), dict) else {}
+    ctx = _dict_or_empty(data.get("context"))
     merged_ctx = {**ctx, **{k: v for k, v in value.items() if k not in {"action", "incident_id"}}}
     return {
         "platform": "teams",
@@ -289,10 +293,10 @@ def _handle_blast_radius(incident_id: str, context: dict[str, Any]) -> dict[str,
         built = _topology.build_topology(str(context.get("site") or "chatops"), configs)
         affected_set = {d.lower() for d in affected}
         for edge in built.edges:
-            if edge.src.lower() in affected_set and edge.dst.lower() not in affected_set:
-                neighbors.add(edge.dst)
-            elif edge.dst.lower() in affected_set and edge.src.lower() not in affected_set:
-                neighbors.add(edge.src)
+            if edge.source.lower() in affected_set and edge.target.lower() not in affected_set:
+                neighbors.add(edge.target)
+            elif edge.target.lower() in affected_set and edge.source.lower() not in affected_set:
+                neighbors.add(edge.source)
     elif isinstance(topo, dict):
         affected_set = {d.lower() for d in affected}
         for link in topo.get("links") or topo.get("cables") or []:

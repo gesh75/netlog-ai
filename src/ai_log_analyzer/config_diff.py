@@ -250,6 +250,7 @@ def _parse_fortios_blocks(text: str) -> list[ConfigBlock]:
     raw_lines = text.splitlines()
     blocks: list[ConfigBlock] = []
     cur_section = ""
+    section_stack: list[str] = []
     cur_edit = ""
     cur_start = 1
     cur_lines: list[str] = []
@@ -277,7 +278,8 @@ def _parse_fortios_blocks(text: str) -> list[ConfigBlock]:
             continue
         if s.startswith("config "):
             _flush(idx - 1)
-            cur_section = s
+            section_stack.append(s)
+            cur_section = " / ".join(section_stack)
             cur_start = idx
             cur_lines = [s]
         elif s.startswith("edit "):
@@ -285,14 +287,17 @@ def _parse_fortios_blocks(text: str) -> list[ConfigBlock]:
                 _flush(idx - 1)
             cur_edit = s
             cur_start = idx
-            cur_lines = [cur_section, s] if cur_section else [s]
+            cur_lines = [section_stack[-1], s] if section_stack else [s]
         elif s == "next":
             cur_lines.append(s)
             _flush(idx)
         elif s == "end":
             cur_lines.append(s)
             _flush(idx)
-            cur_section = ""
+            if section_stack:
+                section_stack.pop()  # keep the parent so `config neighbor` stays under `config router bgp`
+            cur_section = " / ".join(section_stack)
+            cur_start = idx + 1
         elif cur_section or cur_edit:
             cur_lines.append(raw.rstrip())
     _flush(len(raw_lines))
@@ -575,9 +580,11 @@ def diff_configs(
                     for idx in range(j1, j2):
                         raw_added.append(a.lines[idx])
                         added.append({"line": a.start_line + idx, "text": _scrub(a.lines[idx])})
+            # Only entities on lines that actually changed — unchanged lines in
+            # the same stanza must not inflate the incident correlation score.
             merged_ents = {
-                k: sorted(set(b.entities.get(k, ())) | set(a.entities.get(k, ())))
-                for k in ("ips", "interfaces", "asns", "vrfs", "tunnels")
+                k: sorted(v)
+                for k, v in _extract_block_entities(tuple(raw_added + raw_removed)).items()
             }
 
         # Score against incident entities.

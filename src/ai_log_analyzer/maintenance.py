@@ -174,14 +174,25 @@ def load_active_windows() -> list[MaintenanceWindow]:
     return store.list_windows() if store is not None else []
 
 
-def match_maintenance_window(
-    ev: Any,
+def _parsed_windows(
     windows: Iterable[MaintenanceWindow],
-    *,
-    device_sites: Mapping[str, str] | None = None,
-    device_tags: Mapping[str, Iterable[str]] | None = None,
+) -> list[tuple[datetime, datetime, MaintenanceWindow]]:
+    """Parse each window's bounds once; drop windows with unusable bounds."""
+    out: list[tuple[datetime, datetime, MaintenanceWindow]] = []
+    for win in windows:
+        start = _parse_utc(win.start_utc)
+        end = _parse_utc(win.end_utc)
+        if start is not None and end is not None and end > start:
+            out.append((start, end, win))
+    return out
+
+
+def _match_parsed(
+    ev: Any,
+    parsed: list[tuple[datetime, datetime, MaintenanceWindow]],
+    device_sites: Mapping[str, str] | None,
+    device_tags: Mapping[str, Iterable[str]] | None,
 ) -> MaintenanceWindow | None:
-    """Return the first MaintenanceWindow matching ``ev``'s timestamp and device/site/tags."""
     ev_dt = event_time(ev)
     if ev_dt is None:
         return None
@@ -194,11 +205,7 @@ def match_maintenance_window(
     if ev_attrs.get("tags"):
         host_tags.update(t.strip().lower() for t in str(ev_attrs["tags"]).split(",") if t.strip())
 
-    for win in windows:
-        start = _parse_utc(win.start_utc)
-        end = _parse_utc(win.end_utc)
-        if start is None or end is None:
-            continue
+    for start, end, win in parsed:
         if not (start <= ev_dt <= end):
             continue
         if not win.devices and not win.sites and not win.tags:
@@ -212,44 +219,84 @@ def match_maintenance_window(
     return None
 
 
+def match_maintenance_window(
+    ev: Any,
+    windows: Iterable[MaintenanceWindow],
+    *,
+    device_sites: Mapping[str, str] | None = None,
+    device_tags: Mapping[str, Iterable[str]] | None = None,
+) -> MaintenanceWindow | None:
+    """Return the first MaintenanceWindow matching ``ev``'s timestamp and device/site/tags."""
+    return _match_parsed(ev, _parsed_windows(windows), device_sites, device_tags)
+
+
+def manifest_maintenance_context(
+    manifest: Mapping[str, Any] | None,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Per-device ``(sites, tags)`` maps (keyed by short hostname) from a site manifest."""
+    sites: dict[str, str] = {}
+    tags: dict[str, list[str]] = {}
+    if not isinstance(manifest, Mapping):
+        return sites, tags
+    default_site = str(manifest.get("site") or "").strip()
+    for dev in manifest.get("devices") or []:
+        if not isinstance(dev, Mapping):
+            continue
+        host = short_host(str(dev.get("hostname") or dev.get("name") or ""))
+        if not host:
+            continue
+        site = str(dev.get("site") or default_site).strip()
+        if site:
+            sites[host] = site
+        raw_tags = dev.get("tags") or ()
+        if isinstance(raw_tags, str):
+            raw_tags = raw_tags.split(",")
+        dev_tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+        if dev_tags:
+            tags[host] = dev_tags
+    return sites, tags
+
+
 def apply_maintenance_windows(
     events: Iterable[ClassifiedEvent],
     windows: Iterable[MaintenanceWindow],
     *,
     device_sites: Mapping[str, str] | None = None,
     device_tags: Mapping[str, Iterable[str]] | None = None,
-) -> tuple[list[ClassifiedEvent], dict[str, Any]]:
-    """Tag events matching active maintenance windows and demote escalation severity."""
-    win_list = list(windows)
-    ev_list = list(events)
-    if not win_list:
-        return ev_list, {"matched_events": 0, "windows_matched": [], "tickets": []}
+) -> tuple[Iterable[ClassifiedEvent], dict[str, Any]]:
+    """Tag events matching active maintenance windows and demote escalation severity.
 
-    out: list[ClassifiedEvent] = []
-    matched_count = 0
+    Streaming: ``events`` is consumed lazily (never materialised). The returned
+    summary dict is updated in place while the stream is consumed, so read it
+    after iterating. With no usable windows the input iterable is returned as is.
+    """
+    summary: dict[str, Any] = {"matched_events": 0, "windows_matched": [], "tickets": []}
+    parsed = _parsed_windows(windows)
+    if not parsed:
+        return events, summary
+
     matched_windows: set[str] = set()
     matched_tickets: set[str] = set()
 
-    for ev in ev_list:
-        win = match_maintenance_window(ev, win_list, device_sites=device_sites, device_tags=device_tags)
-        if win is None:
-            out.append(ev)
-            continue
-        matched_count += 1
-        matched_windows.add(win.window_id)
-        matched_tickets.add(win.ticket_id)
-        new_attrs = {
-            **ev.attrs,
-            "planned_maintenance": "true",
-            "maintenance_window_id": win.window_id,
-            "maintenance_ticket": win.ticket_id,
-            "original_severity": ev.severity,
-        }
-        demoted_sev = "info" if ev.severity in ("critical", "high", "medium") else ev.severity
-        out.append(dataclasses.replace(ev, severity=demoted_sev, attrs=new_attrs))
+    def _stream() -> Iterable[ClassifiedEvent]:
+        for ev in events:
+            win = _match_parsed(ev, parsed, device_sites, device_tags)
+            if win is None:
+                yield ev
+                continue
+            summary["matched_events"] += 1
+            matched_windows.add(win.window_id)
+            matched_tickets.add(win.ticket_id)
+            summary["windows_matched"] = sorted(matched_windows)
+            summary["tickets"] = sorted(matched_tickets)
+            new_attrs = {
+                **ev.attrs,
+                "planned_maintenance": "true",
+                "maintenance_window_id": win.window_id,
+                "maintenance_ticket": win.ticket_id,
+                "original_severity": ev.severity,
+            }
+            demoted_sev = "info" if ev.severity in ("critical", "high", "medium") else ev.severity
+            yield dataclasses.replace(ev, severity=demoted_sev, attrs=new_attrs)
 
-    return out, {
-        "matched_events": matched_count,
-        "windows_matched": sorted(matched_windows),
-        "tickets": sorted(matched_tickets),
-    }
+    return _stream(), summary

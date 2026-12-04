@@ -17,6 +17,8 @@ Produces:
 """
 from __future__ import annotations
 
+import ipaddress
+import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any
@@ -31,6 +33,7 @@ _ROUTING_TYPES = frozenset({"bgp_session", "bgp_max_prefix", "ospf_adjacency", "
 _LINK_TYPES = frozenset({"interface_link", "lag_member"})
 _ERROR_TYPES = frozenset({"interface_errors", "optical_dom", "hardware_alert"})
 _VPN_HA_TYPES = frozenset({"ha_state", "mlag_state", "ipsec_tunnel", "ike_phase1", "ike_phase2", "sdwan_sla", "conserve_mode"})
+_ERROR_KEYWORDS = ("crc", "input error", "rx power", "tx fault", "dom alarm", "transceiver")
 _FW_DROP_TYPES = frozenset({"firewall_drop", "traffic"})
 
 _DENY_SPIKE_THRESHOLD = 5
@@ -53,6 +56,29 @@ def _parse_iso(raw: str | None) -> datetime | None:
         return None
 
 
+_IP_TOKEN_RE = re.compile(r"[0-9A-Fa-f:.]{3,45}")
+
+
+def _parse_ip(token: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    tok = token.strip().strip(".:")
+    if tok.count(":") == 1 and "." in tok:  # ipv4:port
+        tok = tok.split(":", 1)[0]
+    try:
+        return ipaddress.ip_address(tok)
+    except ValueError:
+        return None
+
+
+def _extract_ips(text: str) -> set[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Every parseable IP in ``text`` — exact address values, never substrings."""
+    found = set()
+    for tok in _IP_TOKEN_RE.findall(text):
+        ip = _parse_ip(tok)
+        if ip is not None:
+            found.add(ip)
+    return found
+
+
 def _matches_scope(
     ev: ClassifiedEvent,
     *,
@@ -67,7 +93,7 @@ def _matches_scope(
     if device:
         if short_host(ev.hostname) != short_host(device):
             return False
-    if site_devices:
+    if site_devices is not None:  # fail closed: an empty set matches no device
         if short_host(ev.hostname) not in site_devices:
             return False
     if vrf:
@@ -78,17 +104,20 @@ def _matches_scope(
             return False
     if src_ip or dst_ip:
         blob = f"{ev.peer_ip} {ev.attrs.get('src_ip', '')} {ev.attrs.get('dst_ip', '')} {ev.attrs.get('srcip', '')} {ev.attrs.get('dstip', '')} {ev.message}"
-        if src_ip and src_ip not in blob:
-            return False
-        if dst_ip and dst_ip not in blob:
-            return False
+        present = _extract_ips(blob)
+        for want in (src_ip, dst_ip):
+            if want:
+                wanted = _parse_ip(want)
+                if wanted is None or wanted not in present:
+                    return False
     if win_start is not None or win_end is not None:
         et = event_time(ev)
-        if et is not None:
-            if win_start is not None and et < win_start:
-                return False
-            if win_end is not None and et > win_end:
-                return False
+        if et is None:  # cannot prove the event is inside the requested window
+            return False
+        if win_start is not None and et < win_start:
+            return False
+        if win_end is not None and et > win_end:
+            return False
     return True
 
 
@@ -198,6 +227,10 @@ def _build_templates(
         headline = f"Network infrastructure verified CLEAN for {scope_label}."
         impact = "0 link flaps, 0 CRC/optics faults, BGP/OSPF/VPN/HA stable, no firewall deny spike."
         next_action = "Recommend pivoting investigation to application, host, DNS, or upstream service layer."
+    elif verdict == "INCONCLUSIVE":
+        headline = f"Network health INCONCLUSIVE for {scope_label}: site has no device mapping."
+        impact = "No NetBox/topology device mapping resolved for the requested site, so no events were evaluated."
+        next_action = "Provide NetBox/topology data covering this site (or scope by device) and re-run before claiming innocence."
     elif verdict == "NETWORK_DEGRADED":
         headline = f"Network DEGRADED for {scope_label} ({blast['affected_device_count']} device(s) impacted)."
         impact = f"Observed flaps={flaps}, CRC/optics={errs}, routing={routing}, VPN/HA={vpn_ha}, fw_denies={fw_denies}."
@@ -280,7 +313,9 @@ def generate_mtti_proof(
         c_new, _, _ = classify_events(unclassified)
         classified.extend(c_new)
 
+    site = site.strip()
     site_devs = _site_devices_from_context(site, netbox, topology)
+    site_unresolved = bool(site) and not site_devs
     win_s = _parse_iso(window_start)
     win_e = _parse_iso(window_end)
 
@@ -289,7 +324,7 @@ def generate_mtti_proof(
         if _matches_scope(
             ev,
             device=device,
-            site_devices=site_devs if site_devs else None,
+            site_devices=site_devs if site else None,
             src_ip=src_ip,
             dst_ip=dst_ip,
             vrf=vrf,
@@ -308,9 +343,10 @@ def generate_mtti_proof(
     ]
     crc_optics = [
         ev for ev in active_scoped
-        if ev.event_type in _ERROR_TYPES
-        or any(k in (ev.message or "").lower() for k in ("crc", "input error", "rx power", "tx fault", "dom alarm", "transceiver"))
-        and ev.severity in ("critical", "high", "medium")
+        if (
+            ev.event_type in _ERROR_TYPES
+            or any(k in (ev.message or "").lower() for k in _ERROR_KEYWORDS)
+        ) and ev.severity in ("critical", "high", "medium")
     ]
     routing_faults = [
         ev for ev in active_scoped
@@ -334,7 +370,10 @@ def generate_mtti_proof(
 
     crit_high = [ev for ev in fault_events if ev.severity in ("critical", "high")]
 
-    if crit_high or len(fw_denies) >= _DENY_SPIKE_THRESHOLD * 2:
+    if site_unresolved:
+        # Never prove innocence for a site we cannot map to devices.
+        verdict = "INCONCLUSIVE"
+    elif crit_high or len(fw_denies) >= _DENY_SPIKE_THRESHOLD * 2:
         verdict = "NETWORK_ROOT_CAUSE"
     elif fault_events or len(fw_denies) >= _DENY_SPIKE_THRESHOLD:
         verdict = "NETWORK_DEGRADED"
@@ -405,6 +444,10 @@ def generate_mtti_proof(
 
     return {
         "verdict": verdict,
+        "scope_warning": (
+            f"site {site!r} has no NetBox/topology device mapping; scope matched no events"
+            if site_unresolved else ""
+        ),
         "generated_at": generated_at,
         "scope": {
             "incident_id": incident_id,

@@ -296,6 +296,22 @@ def build_verification_pack(
                 healthy="All transceivers report nominal Rx/Tx dBm and zero alarms",
                 unhealthy="Alarm indicator or low Rx optical power on uplink port",
             ))
+        elif v == "frr":
+            cmds.append(_mk_cmd(
+                f"show interface {intf}" if intf else "show interface",
+                vendor=v,
+                purpose=f"Verify FRR interface state and counters for {intf or 'interfaces'}",
+                healthy="Interface up with link-detect up and no incrementing errors",
+                unhealthy="Interface down or error/drop counters climbing",
+            ))
+        elif v == "generic":
+            cmds.append(_mk_cmd(
+                f"show interfaces {intf}" if intf else "show interfaces counters errors",
+                vendor=v,
+                purpose=f"Verify link state and error counters for {intf or 'interfaces'}",
+                healthy="Link up, 0 incrementing CRC/input errors",
+                unhealthy="Link down/err-disabled or steadily increasing CRC/FCS errors",
+            ))
         elif v == "paloalto_panos":
             cmds.append(_mk_cmd(
                 f"show interface {intf}" if intf else "show interface all",
@@ -347,7 +363,7 @@ def build_verification_pack(
                 healthy="vPC peer-link up, peer-keepalive alive, Type-1 consistency success",
                 unhealthy="Peer-link down, keepalive unreachable, or consistency failure",
             ))
-        else:
+        elif v == "cisco_ios":
             cmds.append(_mk_cmd(
                 "show redundancy",
                 vendor=v,
@@ -355,6 +371,8 @@ def build_verification_pack(
                 healthy="Duplex mode SSO, standby hot/ready",
                 unhealthy="Simplex mode, switchover active, or standby unreachable",
             ))
+        # generic / frr / other: no allowlisted HA command exists — omit the step
+        # rather than emit an unallowlisted one (the baseline fallback still applies).
 
     # 5. VPN / IPsec / IKE verification commands
     if any(k in topic for k in ("vpn", "ipsec", "ike", "tunnel", "dpd")) or tun:
@@ -449,7 +467,7 @@ def execute_verification_pack(
             continue
         ver = live_probe.verify_incident_hypothesis(
             pack.device,
-            pack.root_cause,
+            f"{pack.category} {pack.root_cause}",
             vendor=pack.vendor,
             command=step.command,
             allow_private=allow_private,
@@ -468,8 +486,9 @@ def build_packs_for_analysis(
     max_packs: int = 5,
 ) -> list[dict[str, Any]]:
     """Attach entity-filled verification packs to top action items from an analysis run."""
-    # Index extracted entities by (hostname_lower, description) and by description.
-    ent_by_desc: dict[str, dict[str, str]] = {}
+    # Index extracted entities by (device, description) so two devices sharing one
+    # description never borrow each other's peer/interface/vrf/tunnel.
+    ent_by_dev_desc: dict[tuple[str, str], dict[str, str]] = {}
     vendor_by_host: dict[str, str] = {}
     for ev in classified_events:
         host = (getattr(ev, "hostname", "") or "").lower()
@@ -479,7 +498,7 @@ def build_packs_for_analysis(
         desc = getattr(ev, "description", "") or ""
         if not desc:
             continue
-        slot = ent_by_desc.setdefault(desc, {})
+        slot = ent_by_dev_desc.setdefault((host, desc), {})
         for attr in ("peer_ip", "interface", "vrf", "tunnel_id", "vendor"):
             val = getattr(ev, attr, "") or ""
             if val and attr not in slot:
@@ -491,7 +510,7 @@ def build_packs_for_analysis(
         cat = str(item.get("category") or "general")
         devs = item.get("devices") or []
         dev = str(devs[0]) if devs else ""
-        ents = ent_by_desc.get(desc, {})
+        ents = ent_by_dev_desc.get((dev.lower(), desc), {})
         vendor = vendor_by_host.get(dev.lower(), "") or ents.get("vendor", "generic")
         pack = build_verification_pack(
             category=cat,

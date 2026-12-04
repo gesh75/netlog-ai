@@ -26,11 +26,26 @@ from ai_log_analyzer import (
     mtti,
     verify_pack,
 )
+from ai_log_analyzer.sanitize import sanitize
 from ai_log_analyzer.web.app import _body_fields, _scrub_tree, require_role
 
 bp = Blueprint("netops_v2", __name__)
 
 _WINDOW_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+_DETAIL_MAX_CHARS = 300
+
+
+def _reject(action: str, exc: Exception, message: str) -> tuple[Any, int]:
+    """Audit the validation failure, return a fixed (non-reflective) HTTP 400."""
+    detail = sanitize(str(exc)[:_DETAIL_MAX_CHARS])[0]
+    audit.record(action, outcome="rejected", detail={"error_type": type(exc).__name__, "error": detail})
+    return jsonify({"ok": False, "error": message}), 400
+
+
+def _strict_bool(body: dict[str, Any], key: str) -> bool | None:
+    """Return the JSON boolean for ``key`` (default False); None if it is not a bool."""
+    value = body.get(key, False)
+    return value if isinstance(value, bool) else None
 
 
 @bp.route("/api/v2/triage/bundle", methods=["POST"])
@@ -60,7 +75,7 @@ def api_v2_triage_bundle() -> tuple[Any, int] | Any:
     try:
         report = bundle_triage.triage_bundle(raw_text, vendor_hint=vendor)
     except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return _reject("triage.bundle", exc, "invalid support bundle")
 
     cleaned = _scrub_tree(report, {})
     if fmt == "markdown":
@@ -89,7 +104,7 @@ def api_v2_config_diff() -> tuple[Any, int] | Any:
             incident_timestamp=str(body.get("incident_timestamp") or ""),
         )
     except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return _reject("changes.config_diff", exc, "invalid config diff input")
     return jsonify({"ok": True, **_scrub_tree(result, {})})
 
 
@@ -127,7 +142,9 @@ def api_v2_verify_pack() -> tuple[Any, int] | Any:
     root_cause = str(body.get("root_cause") or body.get("description") or "").strip()
     vendor = str(body.get("vendor") or "generic").strip()
     device = str(body.get("device") or "").strip()
-    execute = bool(body.get("execute", False))
+    execute = _strict_bool(body, "execute")
+    if execute is None:
+        return jsonify({"ok": False, "error": "'execute' must be a JSON boolean"}), 400
 
     pack = verify_pack.build_verification_pack(
         category=category,
@@ -168,6 +185,9 @@ def api_v2_incident_feedback() -> tuple[Any, int] | Any:
     feedback_type = str(body.get("feedback_type") or "").strip()
     if not feedback_type:
         return jsonify({"ok": False, "error": "feedback_type is required"}), 400
+    create_suppression = _strict_bool(body, "create_suppression")
+    if create_suppression is None:
+        return jsonify({"ok": False, "error": "'create_suppression' must be a JSON boolean"}), 400
     raw_devs = body.get("devices")
     devices = [str(d) for d in raw_devs] if isinstance(raw_devs, list) else []
     try:
@@ -181,10 +201,10 @@ def api_v2_incident_feedback() -> tuple[Any, int] | Any:
             category=str(body.get("category") or ""),
             severity=str(body.get("severity") or "medium"),
             actor=audit.current_actor().name,
-            create_suppression=bool(body.get("create_suppression", False)),
+            create_suppression=create_suppression,
         )
     except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return _reject("incident.feedback", exc, "invalid feedback submission")
     return jsonify(_scrub_tree(res, {}))
 
 
@@ -216,7 +236,7 @@ def api_v2_maintenance_add() -> tuple[Any, int] | Any:
     try:
         win = maintenance.MaintenanceWindow.from_dict(payload)
     except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return _reject("maintenance.add", exc, "invalid maintenance window")
     saved = store.add(win)
     return jsonify({"ok": True, "window": saved.to_dict()}), 201
 

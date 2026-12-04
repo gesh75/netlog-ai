@@ -962,7 +962,11 @@ def _analyze_inner(
     rag_index: rag.RagIndex | None = None,
     maintenance_windows: list[Any] | None = None,
 ) -> AnalysisResult:
-    from ai_log_analyzer.maintenance import apply_maintenance_windows, load_active_windows
+    from ai_log_analyzer.maintenance import (
+        apply_maintenance_windows,
+        load_active_windows,
+        manifest_maintenance_context,
+    )
     from ai_log_analyzer.memory import get_store
     from ai_log_analyzer.suppression import is_noise_suppressed
     from ai_log_analyzer.verify_pack import build_packs_for_analysis
@@ -973,7 +977,10 @@ def _analyze_inner(
     classified_stream: Iterable[ClassifiedEvent] = iter_classify(events)
     maint_summary: dict[str, Any] = {"matched_events": 0, "windows_matched": [], "tickets": []}
     if active_windows:
-        classified_stream, maint_summary = apply_maintenance_windows(classified_stream, active_windows)
+        maint_sites, maint_tags = manifest_maintenance_context(site_manifest)
+        classified_stream, maint_summary = apply_maintenance_windows(
+            classified_stream, active_windows, device_sites=maint_sites, device_tags=maint_tags,
+        )
     top_events, sev_counts, cat_counts, groups, by_host, miner, tracker, config_events, extras = (
         _aggregate_stream_ex(classified_stream)
     )

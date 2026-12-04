@@ -675,9 +675,9 @@ def correlate_entities(
             matched = correlate_changes(inc, cand_changes, topology=topology)
             inc["correlated_changes"] = matched
             for m in matched:
-                key = (str(m.get("source", "")), str(m.get("change_id", "")))
-                if key not in seen_ids:
-                    seen_ids.add(key)
+                change_key = (str(m.get("source", "")), str(m.get("change_id", "")))
+                if change_key not in seen_ids:
+                    seen_ids.add(change_key)
                     top_correlated.append(m)
     else:
         for inc in incidents:

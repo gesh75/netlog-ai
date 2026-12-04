@@ -242,12 +242,37 @@ def default_probe_command(hypothesis: str, *, vendor: str = "generic") -> str:
     return "show bgp summary"
 
 
+_HA_HYPOTHESIS_RE = re.compile(
+    r"\b(?:ha|high[- ]availability|failover|split[- ]brain|cluster|redundancy|mlag|vpc)\b"
+)
+_HA_FAULT_RE = re.compile(
+    r"split[- ]brain|out[- ]of[- ]sync|not[- ]synchroni[sz]ed|unsynchroni[sz]ed|suspended|non-functional|"
+    r"ineligible|\blost\b|inactive|disabled|\bfailed\b|heartbeat[^\n]{0,20}\bdown\b|"
+    r"peer[- ]link[^\n]{0,20}\bdown\b|secondary-hold|weight[=: ]+0\b"
+)
+_HA_HEALTHY_RE = re.compile(
+    r"\b(?:in[- ]sync|synchroni[sz]ed|active|standby|passive|primary|secondary|connected)\b|health status:\s*ok"
+)
+
+
+def _evaluate_ha_verdict(text: str) -> str:
+    """HA output in context: ``active``/``standby``/``passive`` are the *healthy*
+    roles of a normal pair; only genuine fault markers confirm a problem."""
+    if _HA_FAULT_RE.search(text):
+        return "confirmed"
+    if _HA_HEALTHY_RE.search(text):
+        return "refuted"
+    return "inconclusive"
+
+
 def _evaluate_verdict(hypothesis: str, output: str) -> str:
     """Heuristically classify probe output against the hypothesis."""
     text = (output or "").lower()
     if not text.strip():
         return "inconclusive"
     h = (hypothesis or "").lower()
+    if _HA_HYPOTHESIS_RE.search(h):
+        return _evaluate_ha_verdict(text)
     if any(w in text for w in ("idle", "active", "connect", "down", "hold timer", "standby", "split-brain", "err-disabled")):
         return "confirmed"
     if ("bgp" in h or "ospf" in h or "peer" in h) and ("established" in text or "full" in text) and "0/0" not in text:

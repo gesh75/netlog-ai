@@ -599,16 +599,24 @@ def _rollback_minutes_arg(value: str) -> int:
     return minutes
 
 
+def _read_bounded(path: Path, limit: int, label: str) -> str:
+    """Read a text file only after its on-disk size is within ``limit`` bytes."""
+    size = path.stat().st_size
+    if size > limit:
+        raise ValueError(f"{label} is {size:,} bytes; limit is {limit // (1024 * 1024)} MiB")
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 def cmd_triage_bundle(args: argparse.Namespace) -> int:
     """Offline support-bundle / show tech-support triage."""
-    from ai_log_analyzer.bundle_triage import triage_bundle
+    from ai_log_analyzer.bundle_triage import MAX_BUNDLE_BYTES, triage_bundle
 
     path = Path(args.file)
     if not path.is_file():
         print(f"error: cannot read {args.file}: no such file", file=sys.stderr)
         return 2
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = _read_bounded(path, MAX_BUNDLE_BYTES, "support bundle")
         report = triage_bundle(text, vendor_hint=getattr(args, "vendor", "") or "")
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -622,7 +630,9 @@ def cmd_triage_bundle(args: argparse.Namespace) -> int:
 
 def cmd_config_diff(args: argparse.Namespace) -> int:
     """Semantic network before/after configuration diff & incident correlation."""
+    from ai_log_analyzer.bundle_triage import MAX_BUNDLE_BYTES
     from ai_log_analyzer.changes import correlate_config_diff
+    from ai_log_analyzer.config_diff import MAX_CONFIG_BYTES
 
     for label, raw_p in (("before", args.before), ("after", args.after)):
         if not Path(raw_p).is_file():
@@ -634,11 +644,12 @@ def cmd_config_diff(args: argparse.Namespace) -> int:
         if not lp.is_file():
             print(f"error: --incident-log file not found: {args.incident_log}", file=sys.stderr)
             return 2
-        incident_log = lp.read_text(encoding="utf-8", errors="replace")
     try:
+        if getattr(args, "incident_log", None):
+            incident_log = _read_bounded(lp, MAX_BUNDLE_BYTES, "--incident-log")
         result = correlate_config_diff(
-            Path(args.before).read_text(encoding="utf-8", errors="replace"),
-            Path(args.after).read_text(encoding="utf-8", errors="replace"),
+            _read_bounded(Path(args.before), MAX_CONFIG_BYTES, "--before config"),
+            _read_bounded(Path(args.after), MAX_CONFIG_BYTES, "--after config"),
             incident_log=incident_log,
             vendor_hint=getattr(args, "vendor", "") or "",
             change_timestamp=getattr(args, "change_time", "") or "",

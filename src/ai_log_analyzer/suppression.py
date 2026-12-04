@@ -39,7 +39,8 @@ import json
 import logging
 import os
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -54,6 +55,11 @@ from ai_log_analyzer.correlate import (
 )
 from ai_log_analyzer.entity_state import entity_key
 from ai_log_analyzer.parsers.entities import valid_ip
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 log = logging.getLogger(__name__)
 
@@ -507,6 +513,26 @@ class NoiseSuppressionStore:
         from pathlib import Path
         self.path = Path(path).expanduser()
 
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Cross-process exclusive lock around a read-modify-write (same as MaintenanceStore)."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if fcntl is None:
+            yield
+            return
+        lock_path = self.path.with_suffix(self.path.suffix + ".lock")
+        with lock_path.open("a") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    def _save(self, rules: list[NoiseSuppressionRule]) -> None:
+        tmp = self.path.with_suffix(self.path.suffix + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps([r.to_dict() for r in rules], indent=2) + "\n", encoding="utf-8")
+        tmp.replace(self.path)
+
     def list_rules(self) -> list[NoiseSuppressionRule]:
         if not self.path.is_file():
             return []
@@ -525,22 +551,19 @@ class NoiseSuppressionStore:
         return rules
 
     def add_rule(self, rule: NoiseSuppressionRule) -> NoiseSuppressionRule:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        existing = [r for r in self.list_rules() if r.rule_id != rule.rule_id]
-        existing.append(rule)
-        tmp = self.path.with_suffix(self.path.suffix + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps([r.to_dict() for r in existing], indent=2) + "\n", encoding="utf-8")
-        tmp.replace(self.path)
+        with self._locked():
+            existing = [r for r in self.list_rules() if r.rule_id != rule.rule_id]
+            existing.append(rule)
+            self._save(existing)
         return rule
 
     def remove_rule(self, rule_id: str) -> bool:
-        existing = self.list_rules()
-        kept = [r for r in existing if r.rule_id != rule_id]
-        if len(kept) == len(existing):
-            return False
-        tmp = self.path.with_suffix(self.path.suffix + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps([r.to_dict() for r in kept], indent=2) + "\n", encoding="utf-8")
-        tmp.replace(self.path)
+        with self._locked():
+            existing = self.list_rules()
+            kept = [r for r in existing if r.rule_id != rule_id]
+            if len(kept) == len(existing):
+                return False
+            self._save(kept)
         return True
 
 
@@ -588,9 +611,11 @@ def is_noise_suppressed(
 ) -> NoiseSuppressionRule | None:
     """Return the matching active noise suppression rule, or None."""
     from datetime import timezone
-    active_rules = list(rules) if rules is not None else (
-        get_noise_suppression_store().list_rules() if get_noise_suppression_store() is not None else []
-    )
+    if rules is not None:
+        active_rules = list(rules)
+    else:
+        store = get_noise_suppression_store()
+        active_rules = store.list_rules() if store is not None else []
     if not active_rules:
         return None
     now = datetime.now(timezone.utc).replace(tzinfo=None)

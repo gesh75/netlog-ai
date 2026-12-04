@@ -44,7 +44,14 @@ _JUNOS_PROMPT_RE = re.compile(
 _BARE_CMD_RE = re.compile(r"^(?:===+\s*)?(?P<cmd>(?:show|get|diagnose)\s+[A-Za-z0-9_ ./:-]{2,90})(?:\s*===+)?$", re.IGNORECASE)
 
 # Hostname extraction.
-_HOSTNAME_RE = re.compile(r"^\s*(?:hostname|set\s+system\s+host-name|Device\s+name)\s*[:=]?\s*\"?(?P<h>[A-Za-z0-9_.-]{2,64})\"?", re.IGNORECASE)
+# Separator between a key and its value: either ``:``/``=`` (with optional blanks)
+# or plain blanks. Single alternation (no adjacent overlapping quantifiers) → linear time.
+_KV_SEP = r"(?:[ \t]*[:=][ \t]*|[ \t]+)"
+_HOSTNAME_RE = re.compile(
+    r"^[ \t]*(?:hostname|set[ \t]+system[ \t]+host-name|Device[ \t]+name)" + _KV_SEP
+    + r"\"?(?P<h>[A-Za-z0-9_.-]{2,64})\"?",
+    re.IGNORECASE,
+)
 
 # Anomaly matchers (linear-time, bounded quantifiers).
 _CPU_UTIL_RE = re.compile(
@@ -60,8 +67,9 @@ _MEM_UTIL_RE = re.compile(
     re.IGNORECASE,
 )
 _CRASH_RE = re.compile(
-    r"\b(?:last\s+reload\s+reason\s*[:=]?\s*(?!normal|admin|reload\s+command)(?P<reason>[^\n]{3,80})|"
-    r"core\s+dump|crashinfo|kernel\s+panic|watchdog\s+timeout|unexpected\s+reboot)\b",
+    r"\b(?:last[ \t]+reload[ \t]+reason" + _KV_SEP
+    + r"(?!normal|admin|reload[ \t]+command)(?P<reason>\S[^\n]{2,79})|"
+    r"(?:core[ \t]+dump|crashinfo|kernel[ \t]+panic|watchdog[ \t]+timeout|unexpected[ \t]+reboot)\b)",
     re.IGNORECASE,
 )
 _INTF_ERR_RE = re.compile(
@@ -95,9 +103,10 @@ _EVPN_MLAG_BAD_RE = re.compile(
     re.IGNORECASE,
 )
 _HA_BAD_RE = re.compile(
-    r"\b(?:split[- ]?brain|not[- ]?synchronized|out[- ]?of[- ]?sync|sync\s+failed|"
-    r"failover\s+state\s*[:=]?\s*(?:failed|lost)|ha\s+state\s*[:=]?\s*(?:suspended|non-functional)|"
-    r"redundancy\s+group\s+\d+.{0,30}\b(?:lost|ineligible|failed)\b)",
+    r"\b(?:split[- ]?brain|not[- ]?synchronized|out[- ]?of[- ]?sync|sync[ \t]+failed|"
+    r"failover[ \t]+state" + _KV_SEP + r"(?:failed|lost)|"
+    r"ha[ \t]+state" + _KV_SEP + r"(?:suspended|non-functional)|"
+    r"redundancy[ \t]+group[ \t]+\d{1,4}(?!\d)[^\n]{0,30}\b(?:lost|ineligible|failed)\b)",
     re.IGNORECASE,
 )
 _VPN_BAD_RE = re.compile(
@@ -146,28 +155,66 @@ def _scrub(text: str) -> str:
     return sanitize(text, mask_pii=False)[0]
 
 
+# Raw-syslog signatures (no CLI headers). All patterns are linear-time.
+_FORTI_LOG_RE = re.compile(r'\bdevname="|\blogid="?\d{10}\b')
+_PANOS_CSV_RE = re.compile(r",(?:TRAFFIC|THREAT|SYSTEM|CONFIG|GLOBALPROTECT|HIPMATCH|USERID),[A-Za-z0-9_-]{1,32},")
+_JUNOS_LOG_RE = re.compile(r"\b(?:mgd|rpd|chassisd|mib2d|dcd|kernel|eventd|pfed)\[\d{1,7}\]:|\b(?:RPD|UI|SNMP_TRAP|CHASSISD)_[A-Z_]{3,40}\b")
+_ARISTA_LOG_RE = re.compile(r"\b(?:Ebra|ConfigAgent|XcvrAgent|Mlag|Aaa|Lag|Stp|Bgp|Rib): %")
+_NXOS_LOG_RE = re.compile(r"%(?:ETHPORT|VPC|NVE|VSHD)-\d-")
+_CISCO_MNEMONIC_RE = re.compile(r"%[A-Z][A-Z0-9_]{1,20}-\d-[A-Z][A-Z0-9_]{1,30}:")
+
+
 def detect_bundle_vendor(text: str, hint: str = "") -> str:
     if hint and hint.strip():
         return hint.strip().lower()
     head = text[:50_000]
     low = head.lower()
-    if "fortigate" in low or "fortios" in low or "diagnose sys " in low or "get router info " in low:
+    if "fortigate" in low or "fortios" in low or "diagnose sys " in low or "get router info " in low \
+            or _FORTI_LOG_RE.search(head):
         return "fortinet_fortios"
-    if "pan-os" in low or "show high-availability" in low or "show counter global" in low or "palo alto" in low:
+    if "pan-os" in low or "show high-availability" in low or "show counter global" in low or "palo alto" in low \
+            or _PANOS_CSV_RE.search(head):
         return "paloalto_panos"
-    if "junos" in low or "request support information" in low or "show chassis cluster" in low or "rpd[" in low:
+    if "junos" in low or "request support information" in low or "show chassis cluster" in low or "rpd[" in low \
+            or _JUNOS_LOG_RE.search(head):
         return "juniper_junos"
-    if "arista" in low or "eos" in low and ("show mlag" in low or "show bgp evpn" in low or "veos" in low):
+    if "arista" in low or "eos" in low and ("show mlag" in low or "show bgp evpn" in low or "veos" in low) \
+            or _ARISTA_LOG_RE.search(head):
         return "arista_eos"
     if "cisco adaptive security appliance" in low or "show asp drop" in low or "%asa-" in low:
         return "cisco_asa"
     if "firepower threat defense" in low or "%ftd-" in low:
         return "cisco_ftd"
-    if "cisco nexus" in low or "nx-os" in low or "show vpc" in low or "show nve peers" in low:
+    if "cisco nexus" in low or "nx-os" in low or "show vpc" in low or "show nve peers" in low \
+            or _NXOS_LOG_RE.search(head):
         return "cisco_nxos"
-    if "cisco ios" in low or "ios-xe" in low or "show tech-support" in low or "%bgp-" in low or "%lineproto-" in low:
+    if "cisco ios" in low or "ios-xe" in low or "show tech-support" in low or "%bgp-" in low or "%lineproto-" in low \
+            or _CISCO_MNEMONIC_RE.search(head):
         return "cisco_ios"
     return "generic"
+
+
+# Hostname from raw syslog: RFC3164 / RFC5424-style header or FortiGate ``devname=``.
+_SYSLOG_HOST_RE = re.compile(
+    r"^(?:<\d{1,3}>)?(?:\d )?"
+    r"(?:[A-Z][a-z]{2} {1,2}\d{1,2} \d{2}:\d{2}:\d{2}"
+    r"|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?)"
+    r" (?P<h>[A-Za-z0-9][A-Za-z0-9_.-]{1,63}) "
+)
+_FORTI_DEVNAME_RE = re.compile(r'\bdevname="?(?P<h>[A-Za-z0-9][A-Za-z0-9_.-]{1,63})"?')
+_HOST_SCAN_LINES = 200
+
+
+def _hostname_from_syslog(lines: list[str]) -> str:
+    for raw in lines[:_HOST_SCAN_LINES]:
+        clean = _SCRT_PREFIX_RE.sub("", raw).strip()
+        fm = _FORTI_DEVNAME_RE.search(clean)
+        if fm:
+            return fm.group("h")
+        hm = _SYSLOG_HOST_RE.match(clean)
+        if hm:
+            return hm.group("h")
+    return ""
 
 
 def _classify_section(cmd: str) -> str:
@@ -413,19 +460,27 @@ def _scan_syslog_section(sec: BundleSection, lines: list[str], anomalies: list[B
         return
     classified, _, _ = classify_events(parsed)
     by_desc: dict[str, list[tuple[int, Any]]] = {}
-    # Map message text back to exact line numbers in the bundle.
-    line_lookup: dict[str, list[int]] = {}
-    for ln, txt in non_empty:
-        line_lookup.setdefault(txt, []).append(ln)
+    # Map each event to its own source line: every event claims the next
+    # not-yet-cited line containing its message, so repeats cite distinct lines.
+    used: set[int] = set()
+    cursor = 0
     for ev in classified:
         if ev.severity not in ("critical", "high"):
             continue
-        matched_ln = sec.start_line
-        for ln, txt in non_empty:
-            if ev.message and ev.message[:40] in txt:
-                matched_ln = ln
-                break
-        by_desc.setdefault(ev.description, []).append((matched_ln, ev))
+        key = (ev.message or "")[:40]
+        matched_ln = 0
+        if key:
+            order = [*range(cursor, len(non_empty)), *range(cursor)]
+            for pos in order:
+                ln, txt = non_empty[pos]
+                if ln not in used and key in txt:
+                    matched_ln = ln
+                    used.add(ln)
+                    cursor = pos + 1
+                    break
+            if not matched_ln:  # more events than distinct lines: reuse the first match
+                matched_ln = next((ln for ln, txt in non_empty if key in txt), 0)
+        by_desc.setdefault(ev.description, []).append((matched_ln or sec.start_line, ev))
 
     for desc, hits in by_desc.items():
         sev = hits[0][1].severity
@@ -498,6 +553,8 @@ def triage_bundle(text: str, *, vendor_hint: str = "") -> dict[str, Any]:
     raw_lines = text.splitlines()
     vendor = detect_bundle_vendor(text, hint=vendor_hint)
     sections, hostname = _split_sections(raw_lines)
+    if not hostname:
+        hostname = _hostname_from_syslog(raw_lines)
 
     anomalies: list[BundleAnomaly] = []
     for sec in sections:
