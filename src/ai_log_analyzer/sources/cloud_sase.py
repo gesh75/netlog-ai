@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -52,8 +52,10 @@ def normalize_azure_nsg_flow_logs(payload: Mapping[str, Any] | list[Any]) -> lis
         res_id = str(rec.get("resourceId") or "")
         host = res_id.rsplit("/", 1)[-1] if "/" in res_id else (res_id or "azure-nsg")
         rec_ts = str(rec.get("time") or "")
-        props = rec.get("properties") if isinstance(rec.get("properties"), Mapping) else {}
-        outer_flows = props.get("flows") if isinstance(props.get("flows"), list) else []
+        raw_props = rec.get("properties")
+        props: Mapping[str, Any] = raw_props if isinstance(raw_props, Mapping) else {}
+        raw_flows = props.get("flows")
+        outer_flows: list[Any] = raw_flows if isinstance(raw_flows, list) else []
         for rule_block in outer_flows:
             if not isinstance(rule_block, Mapping):
                 continue
@@ -244,7 +246,7 @@ def normalize_cloudflare_logpush(payload: str | Mapping[str, Any] | list[Any]) -
     return events
 
 
-_NORMALIZERS = {
+_NORMALIZERS: dict[str, Callable[[Any], list[LogEvent]]] = {
     "azure_nsg": normalize_azure_nsg_flow_logs,
     "aws_vpc_flow": normalize_aws_flow_logs,
     "zscaler_nss": normalize_zscaler_nss,
@@ -270,6 +272,9 @@ class CloudSaseSource:
 
     def test(self) -> tuple[bool, str]:
         return True, f"{self.kind} connector ready"
+
+    def healthcheck(self) -> bool:
+        return self.test()[0]
 
     def fetch(
         self,

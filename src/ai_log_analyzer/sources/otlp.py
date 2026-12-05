@@ -267,6 +267,7 @@ class OTLPSource:
 
     def __init__(self, config: SourceConfig) -> None:
         self.name = config.id
+        self.kind = "otlp"
         self._buf = _GLOBAL_BUFFER
 
     @classmethod
@@ -276,6 +277,9 @@ class OTLPSource:
     def test(self) -> tuple[bool, str]:
         stats = self._buf.stats()
         return True, f"otlp buffer ready ({stats['buffered']} buffered)"
+
+    def healthcheck(self) -> bool:
+        return self.test()[0]
 
     def fetch(
         self,

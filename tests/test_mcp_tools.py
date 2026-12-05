@@ -39,6 +39,10 @@ EXPECTED_TOOLS = {
     "netlog_servicenow_correlate_changes",
     "netlog_servicenow_sync_incident",
     "verify_incident_hypothesis",
+    "triage_support_bundle",
+    "correlate_config_diff",
+    "generate_mtti_proof",
+    "get_verification_pack",
 }
 
 

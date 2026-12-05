@@ -62,10 +62,20 @@ def should_notify(severity_counts: dict[str, int], min_severity: str) -> bool:
     )
 
 
+def _actionable_counts(result: dict[str, Any]) -> dict[str, int]:
+    """Severity counts minus events that belong to suppressed action items
+    (dependent alerts, engineer-confirmed noise rules)."""
+    counts = {sev: int(n) for sev, n in (result.get("severity_counts") or {}).items()}
+    for item in result.get("action_items") or []:
+        if item.get("suppressed_by") and item.get("severity") in counts:
+            counts[item["severity"]] = max(0, counts[item["severity"]] - int(item.get("count") or 0))
+    return counts
+
+
 def _alerting_counts(result: dict[str, Any], min_severity: str) -> dict[str, int]:
     threshold = _SEV_RANK.get(min_severity, 1)
     return {
-        sev: n for sev, n in result.get("severity_counts", {}).items()
+        sev: n for sev, n in _actionable_counts(result).items()
         if n > 0 and _SEV_RANK.get(sev, 5) <= threshold
     }
 
@@ -122,7 +132,7 @@ def notify_analysis(result: dict[str, Any], source: str) -> bool:
     url, min_sev, fmt = _config()
     if not url:
         return False
-    if not should_notify(result.get("severity_counts", {}), min_sev):
+    if not should_notify(_actionable_counts(result), min_sev):
         return False
     try:
         r = requests.post(url, json=build_payload(result, source, fmt, min_sev),

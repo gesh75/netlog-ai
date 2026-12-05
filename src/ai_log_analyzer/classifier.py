@@ -702,6 +702,10 @@ class ClassifiedEvent:
         entities = self.structured()
         if entities:
             d["entities"] = entities
+        if self.attrs.get("planned_maintenance") == "true":
+            d["planned_maintenance"] = True
+            if self.attrs.get("maintenance_ticket"):
+                d["maintenance_ticket"] = self.attrs["maintenance_ticket"]
         return d
 
 

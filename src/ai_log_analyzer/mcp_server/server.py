@@ -1023,6 +1023,102 @@ def _build_server():
         except live_probe.UnsafeProbeCommandError as exc:
             return {"ok": False, "error": str(exc)}
 
+    @tool(read_only=True, idempotent=True, open_world=False)
+    def triage_support_bundle(bundle_text: str, vendor: str = "") -> dict[str, Any]:
+        """Analyze a raw multi-section support bundle (show tech-support / RSI / diagnose) offline."""
+        from ai_log_analyzer.bundle_triage import triage_bundle
+
+        if len(bundle_text) > _MAX_TEXT:
+            return {"ok": False, "error": f"bundle_text is limited to {_MAX_TEXT} characters"}
+        report = triage_bundle(bundle_text, vendor_hint=vendor)
+        return {"ok": True, **_clean_obj(report)}
+
+    @tool(read_only=True, idempotent=True, open_world=False)
+    def correlate_config_diff(
+        before_config: str,
+        after_config: str,
+        incident_log: str = "",
+        vendor: str = "",
+        change_timestamp: str = "",
+        incident_timestamp: str = "",
+    ) -> dict[str, Any]:
+        """Semantic before/after config diffing correlated against incident logs and timestamps."""
+        from ai_log_analyzer.changes import correlate_config_diff as _run_diff
+
+        if len(before_config) > _MAX_TEXT or len(after_config) > _MAX_TEXT or len(incident_log) > _MAX_TEXT:
+            return {"ok": False, "error": f"inputs are limited to {_MAX_TEXT} characters"}
+        res = _run_diff(
+            before_config,
+            after_config,
+            incident_log=incident_log,
+            vendor_hint=vendor,
+            change_timestamp=change_timestamp,
+            incident_timestamp=incident_timestamp,
+        )
+        return {"ok": True, **_clean_obj(res)}
+
+    @tool(read_only=True, idempotent=True, open_world=False)
+    def generate_mtti_proof(
+        log_text: str = "",
+        site: str = "",
+        device: str = "",
+        src_ip: str = "",
+        dst_ip: str = "",
+        vrf: str = "",
+        incident_id: str = "",
+        window_start: str = "",
+        window_end: str = "",
+    ) -> dict[str, Any]:
+        """Evaluate Mean Time to Innocence (MTTI) network proof pack, blast radius, and bridge updates."""
+        from ai_log_analyzer.mtti import generate_mtti_proof as _run_mtti
+
+        if len(log_text) > _MAX_TEXT:
+            return {"ok": False, "error": f"log_text is limited to {_MAX_TEXT} characters"}
+        proof = _run_mtti(
+            log_text=log_text,
+            site=site,
+            device=device,
+            src_ip=src_ip,
+            dst_ip=dst_ip,
+            vrf=vrf,
+            incident_id=incident_id,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        return {"ok": True, **_clean_obj(proof)}
+
+    @tool(read_only=True, idempotent=True, open_world=True)
+    def get_verification_pack(
+        category: str,
+        root_cause: str = "",
+        vendor: str = "generic",
+        device: str = "",
+        peer_ip: str = "",
+        interface: str = "",
+        vrf: str = "",
+        tunnel_id: str = "",
+        execute: bool = False,
+    ) -> dict[str, Any]:
+        """Build (and optionally execute read-only) a vendor-tailored Live Verification Command Pack."""
+        from ai_log_analyzer import verify_pack
+
+        pack = verify_pack.build_verification_pack(
+            category=category,
+            root_cause=root_cause,
+            vendor=vendor,
+            device=device,
+            peer_ip=peer_ip,
+            interface=interface,
+            vrf=vrf,
+            tunnel_id=tunnel_id,
+        )
+        out: dict[str, Any] = {"ok": True, "verification_pack": pack.to_dict()}
+        if execute:
+            execution = verify_pack.execute_verification_pack(pack)
+            out["execution"] = _clean_obj(execution)
+            out["ok"] = bool(execution.get("ok"))
+        return out
+
     return mcp
 
 

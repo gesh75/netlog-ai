@@ -47,19 +47,27 @@ _FORBIDDEN_KEYWORDS = (
 ALLOWLIST_BY_VENDOR: dict[str, tuple[str, ...]] = {
     "cisco_ios": (
         "show bgp summary",
+        "show bgp vpnv4 unicast vrf",
         "show ip bgp summary",
         "show ip bgp neighbors",
         "show ip ospf neighbor",
         "show interfaces counters errors",
+        "show interfaces transceiver detail",
         "show interfaces status",
+        "show interfaces",
         "show redundancy",
+        "show crypto isakmp sa",
+        "show crypto ipsec sa",
     ),
     "cisco_nxos": (
         "show bgp summary",
+        "show bgp vrf",
         "show ip bgp summary",
         "show ip bgp neighbors",
         "show ip ospf neighbor",
         "show interface counters errors",
+        "show interface transceiver details",
+        "show interface",
         "show nve peers",
         "show vpc",
     ),
@@ -69,7 +77,10 @@ ALLOWLIST_BY_VENDOR: dict[str, tuple[str, ...]] = {
         "show ip bgp neighbors",
         "show ip ospf neighbor",
         "show interfaces counters errors",
+        "show interfaces transceiver detail",
+        "show interfaces",
         "show bgp evpn summary",
+        "show vxlan vtep",
         "show mlag",
     ),
     "juniper_junos": (
@@ -77,8 +88,11 @@ ALLOWLIST_BY_VENDOR: dict[str, tuple[str, ...]] = {
         "show bgp neighbor",
         "show ospf neighbor",
         "show interfaces extensive",
+        "show interfaces diagnostics optics",
         "show chassis cluster status",
         "show evpn instance",
+        "show security ike security-associations",
+        "show security ipsec security-associations",
     ),
     "fortinet_fortios": (
         "get router info bgp summary",
@@ -86,16 +100,23 @@ ALLOWLIST_BY_VENDOR: dict[str, tuple[str, ...]] = {
         "get router info ospf neighbor",
         "get system ha status",
         "get vpn ipsec tunnel summary",
+        "get vpn ipsec tunnel name",
+        "get system interface transceiver",
+        "get system performance status",
     ),
     "paloalto_panos": (
         "show high-availability state",
         "show routing protocol bgp summary",
         "show routing protocol bgp peer",
         "show vpn flow",
+        "show vpn ike-sa",
+        "show vpn ipsec-sa",
         "show interface all",
+        "show interface",
     ),
     "frr": (
         "show bgp summary",
+        "show bgp vrf",
         "show ip bgp summary",
         "show ip bgp neighbors",
         "show ip ospf neighbor",
@@ -106,6 +127,7 @@ ALLOWLIST_BY_VENDOR: dict[str, tuple[str, ...]] = {
         "show ip bgp summary",
         "show ip bgp neighbors",
         "show interfaces counters errors",
+        "show interfaces",
         "show ospf neighbor",
         "show ip ospf neighbor",
         "get router info bgp summary",
@@ -220,12 +242,37 @@ def default_probe_command(hypothesis: str, *, vendor: str = "generic") -> str:
     return "show bgp summary"
 
 
+_HA_HYPOTHESIS_RE = re.compile(
+    r"\b(?:ha|high[- ]availability|failover|split[- ]brain|cluster|redundancy|mlag|vpc)\b"
+)
+_HA_FAULT_RE = re.compile(
+    r"split[- ]brain|out[- ]of[- ]sync|not[- ]synchroni[sz]ed|unsynchroni[sz]ed|suspended|non-functional|"
+    r"ineligible|\blost\b|inactive|disabled|\bfailed\b|heartbeat[^\n]{0,20}\bdown\b|"
+    r"peer[- ]link[^\n]{0,20}\bdown\b|secondary-hold|weight[=: ]+0\b"
+)
+_HA_HEALTHY_RE = re.compile(
+    r"\b(?:in[- ]sync|synchroni[sz]ed|active|standby|passive|primary|secondary|connected)\b|health status:\s*ok"
+)
+
+
+def _evaluate_ha_verdict(text: str) -> str:
+    """HA output in context: ``active``/``standby``/``passive`` are the *healthy*
+    roles of a normal pair; only genuine fault markers confirm a problem."""
+    if _HA_FAULT_RE.search(text):
+        return "confirmed"
+    if _HA_HEALTHY_RE.search(text):
+        return "refuted"
+    return "inconclusive"
+
+
 def _evaluate_verdict(hypothesis: str, output: str) -> str:
     """Heuristically classify probe output against the hypothesis."""
     text = (output or "").lower()
     if not text.strip():
         return "inconclusive"
     h = (hypothesis or "").lower()
+    if _HA_HYPOTHESIS_RE.search(h):
+        return _evaluate_ha_verdict(text)
     if any(w in text for w in ("idle", "active", "connect", "down", "hold timer", "standby", "split-brain", "err-disabled")):
         return "confirmed"
     if ("bgp" in h or "ospf" in h or "peer" in h) and ("established" in text or "full" in text) and "0/0" not in text:

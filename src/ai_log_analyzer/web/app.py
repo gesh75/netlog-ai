@@ -572,6 +572,7 @@ def create_app() -> Flask:
         core,
         incidents,
         metrics,
+        netops_v2,
         rag,
         remediation,
         sites,
@@ -593,6 +594,7 @@ def create_app() -> Flask:
     app.register_blueprint(incidents.bp)
     app.register_blueprint(llm_bp.bp)
     app.register_blueprint(metrics.bp)
+    app.register_blueprint(netops_v2.bp)
     app.register_blueprint(otlp_bp.bp)
     app.register_blueprint(rag.bp)
     app.register_blueprint(remediation.bp)

@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 
 from ai_log_analyzer.classifier import LogEvent
+from ai_log_analyzer.parsers.arista import AristaParser
 from ai_log_analyzer.parsers.base import (
     SKIP,
     Envelope,
@@ -22,6 +23,7 @@ from ai_log_analyzer.parsers.base import (
     ParserRegistry,
     split_envelope,
 )
+from ai_log_analyzer.parsers.cisco import CiscoParser
 from ai_log_analyzer.parsers.entities import enrich_netos
 from ai_log_analyzer.parsers.fortinet import FortiOSParser
 from ai_log_analyzer.parsers.generic import (
@@ -30,16 +32,18 @@ from ai_log_analyzer.parsers.generic import (
     SyslogParser,
     with_structure,
 )
+from ai_log_analyzer.parsers.juniper import JuniperParser
 from ai_log_analyzer.parsers.panos import PanOSParser
 from ai_log_analyzer.parsers.sdwan import CiscoSdwanParser
 from ai_log_analyzer.parsers.structured import CefParser, JsonLineParser, LeefParser
 
 registry = ParserRegistry()
 for _plugin in (FortiOSParser(), PanOSParser(), CiscoSdwanParser(), JsonLineParser(), CefParser(),
-                LeefParser(), SyslogParser(), SecureCrtParser(), FallbackParser()):
+                LeefParser(), CiscoParser(), JuniperParser(), AristaParser(),
+                SyslogParser(), SecureCrtParser(), FallbackParser()):
     registry.register(_plugin)
 
-_BODY_PLUGINS = (FortiOSParser(), PanOSParser(), CiscoSdwanParser())
+_BODY_PLUGINS = (FortiOSParser(), PanOSParser(), CiscoSdwanParser(), CiscoParser())
 _NO_ENV = Envelope("none", None, "", "", "", "")
 
 

@@ -99,7 +99,7 @@ def normalize_gnmi_notifications(payload: Mapping[str, Any] | list[Any]) -> list
             notif.get("device")
             or notif.get("hostname")
             or notif.get("target")
-            or (notif.get("prefix") or {}).get("target")
+            or (notif["prefix"].get("target") if isinstance(notif.get("prefix"), Mapping) else None)
             or "gnmi-device"
         )
         vendor = str(notif.get("vendor") or "")
@@ -138,8 +138,8 @@ def normalize_gnmi_notifications(payload: Mapping[str, Any] | list[Any]) -> list
                         message=msg,
                         vendor=vendor,
                         event_type="gnmi_optical_dom",
-                        interface=entity or None,
-                        attrs={"path": full_path, "rx_power_dbm": power},
+                        interface=entity or "",
+                        attrs={"path": full_path, "rx_power_dbm": f"{power}"},
                     )
                 )
                 continue
@@ -163,7 +163,7 @@ def normalize_gnmi_notifications(payload: Mapping[str, Any] | list[Any]) -> list
                         message=msg,
                         vendor=vendor,
                         event_type="gnmi_bgp_state",
-                        peer_ip=peer or None,
+                        peer_ip=str(peer or ""),
                         state=state.lower(),
                         attrs={"path": full_path, "session_state": state},
                     )
@@ -198,9 +198,13 @@ def normalize_gnmi_notifications(payload: Mapping[str, Any] | list[Any]) -> list
                         message=msg,
                         vendor=vendor,
                         event_type="gnmi_interface_telemetry",
-                        interface=entity or None,
-                        state=oper.lower() if oper else None,
-                        attrs={"path": full_path, "in_errors": int(in_err), "out_discards": int(out_disc)},
+                        interface=entity or "",
+                        state=oper.lower(),
+                        attrs={
+                            "path": full_path,
+                            "in_errors": str(int(in_err)),
+                            "out_discards": str(int(out_disc)),
+                        },
                     )
                 )
     return events
@@ -309,8 +313,8 @@ def normalize_flow_summaries(
                 severity_raw=sev,
                 message=msg,
                 event_type=etype,
-                interface=str(rec.get("interface") or "") or None,
-                attrs={"anomaly": hit} if hit else {},
+                interface=str(rec.get("interface") or ""),
+                attrs={"anomaly": json.dumps(hit, default=str)} if hit else {},
             )
         )
     return events
@@ -321,6 +325,7 @@ class _BaseTelemetrySource:
 
     def __init__(self, config: SourceConfig) -> None:
         self.name = config.id
+        self.kind = self._kind
         self._config = config
         self._allow_private = source_allow_private(config)
 
@@ -330,6 +335,9 @@ class _BaseTelemetrySource:
 
     def test(self) -> tuple[bool, str]:
         return True, f"{self._kind} connector ready"
+
+    def healthcheck(self) -> bool:
+        return self.test()[0]
 
     def _normalize(self, raw: Any) -> list[LogEvent]:
         raise NotImplementedError
