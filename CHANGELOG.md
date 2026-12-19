@@ -4,6 +4,19 @@ All notable changes to **netlog-ai** are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); this project uses
 loose semantic versioning.
 
+## [3.1.0] - 2026-12-19
+
+### Added
+- **Practical NetOps Triage Pack:** Added `/api/v2/*` triage routes (the `netops_v2` blueprint) covering offline support-bundle triage, config-diff and MTTI endpoints, entity-filled verification packs, engineer feedback, and structured maintenance-window management; matching CLI commands for triage bundles and MTTI proof generation.
+- **Semantic Config Diff & Change Forensics:** Added `config_diff.py`, parsing before/after configurations into vendor-aware semantic blocks (interfaces, BGP/OSPF, route-maps, prefix-lists, VRFs, ACLs/security policies, VPN/IPsec, HA/MLAG/vPC) across Cisco IOS/NX-OS, Arista EOS, FortiOS, Junos (hierarchical and flat `set …`), and PAN-OS, scoring changed blocks against active incidents to surface the probable triggering change with vendor-aware rollback snippets.
+- **Vendor Parsers:** Added Arista, Cisco, and Juniper parsers (`parsers/arista.py`, `parsers/cisco.py`, `parsers/juniper.py`).
+- **MTTI Proof Pack:** Added `mtti.py`, evaluating Mean Time to Innocence across ingested/provided events, incident state, and optional NetBox/topology context, producing a `NETWORK_CLEAN` / `NETWORK_DEGRADED` / `NETWORK_ROOT_CAUSE` verdict with structured proof checks and a blast-radius brief.
+- **Live Verification Command Pack:** Added `verify_pack.py`, generating vendor-tailored, strictly read-only verification commands pre-filled with extracted entities (validated through the live-probe allowlist) with healthy vs. unhealthy output indicators for a correlated root cause.
+- **Maintenance Window Awareness:** Added `maintenance.py` structured maintenance windows (opt-in via `NETLOG_MAINTENANCE_FILE`); events inside an active matching window are tagged as planned maintenance and demoted from high-severity paging while remaining fully auditable.
+
+### Fixed
+- **Release Gate (mypy):** Resolved the mypy typing errors in the telemetry sources (`sources/gnmi_flow.py`, `sources/cloud_sase.py`) that repeatedly failed the `release.yml` CI gate on the `v2.3.0` and `v3.0.0` tags, along with CodeQL and Codex review findings from the v3.1 branch.
+
 ## [3.0.0] - 2026-12-03
 
 ### Added
