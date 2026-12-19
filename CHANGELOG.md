@@ -16,6 +16,7 @@ loose semantic versioning.
 
 ### Fixed
 - **Release Gate (mypy):** Resolved the mypy typing errors in the telemetry sources (`sources/gnmi_flow.py`, `sources/cloud_sase.py`) that repeatedly failed the `release.yml` CI gate on the `v2.3.0` and `v3.0.0` tags, along with CodeQL and Codex review findings from the v3.1 branch.
+- **Accessibility Audit:** Synced the lab-containers reload button's accessible name with its visible loading text (`⏳ Reloading…`), clearing a serious `label-content-name-mismatch` violation in the WCAG-AA audit gate.
 
 ## [3.0.0] - 2026-12-03
 

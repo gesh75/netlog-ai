@@ -523,7 +523,11 @@ async function loadContainers() {
   if (btn) {
     btn.disabled = true;
     btn.dataset.origText = btn.textContent;
+    btn.dataset.origLabel = btn.getAttribute("aria-label") || "";
     btn.textContent = "⏳ Reloading…";
+    // Keep the accessible name identical to the visible loading text so
+    // the two never disagree mid-load (axe label-content-name-mismatch).
+    btn.setAttribute("aria-label", "⏳ Reloading…");
     btn.classList.add("running");
   }
   try {
@@ -545,6 +549,7 @@ async function loadContainers() {
     if (btn) {
       btn.disabled = false;
       btn.textContent = btn.dataset.origText || "↻ Reload Containers";
+      btn.setAttribute("aria-label", btn.dataset.origLabel || btn.textContent);
       btn.classList.remove("running");
     }
   }
