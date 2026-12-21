@@ -302,6 +302,19 @@ DESTRUCTIVE_PLAYBOOK = {
                      "frr": "vtysh -c 'clear ip bgp *'"},
              "expected": "", "note": ""},
         ]},
+        {"name": "Remediate", "goal": "g", "actions": [
+            {"cli": {"junos": "show bgp neighbor <IP_1>", "eos": "show ip bgp summary"},
+             "expected": "", "note": ""},
+        ]},
+        {"name": "Verify", "goal": "g", "actions": [
+            {"cli": {"junos": "show bgp neighbor <IP_1> established", "eos": "show ip bgp summary"},
+             "expected": "", "note": ""},
+        ]},
+        {"name": "Optimize", "goal": "g", "actions": [
+            {"cli": {"junos": "set protocols bgp group EBGP bfd-liveness-detection minimum-interval 300",
+                     "eos": "router bgp 65001\n   neighbor <IP_1> fall-over bfd"},
+             "expected": "", "note": ""},
+        ]},
     ],
     "preventive_config": ["set protocols bgp group EBGP bfd-liveness-detection minimum-interval 300",
                           "write erase"],

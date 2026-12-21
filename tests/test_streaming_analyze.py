@@ -45,8 +45,20 @@ def test_streamed_analyze_matches_classify_events_contract():
 
     assert result.severity_counts == sev_counts
     assert result.category_counts == cat_counts
-    # top-300 ordering must reproduce the sorted-materialized list exactly
-    assert result.classified_events == classified[:300]
+    # New contract (#17): quota-filled parseable events first, in the
+    # materialized severity/newest order; unparseable-stamp events fill
+    # only leftover slots, after them, in that same materialized order.
+    from ai_log_analyzer.causal import event_time
+
+    got = result.classified_events
+    parseable_got = [e for e in got if event_time(e) is not None]
+    unparseable_got = [e for e in got if event_time(e) is None]
+    assert got == parseable_got + unparseable_got
+    parseable_all = [e for e in classified if event_time(e) is not None]
+    unparseable_all = [e for e in classified if event_time(e) is None]
+    assert parseable_got == parseable_all[: len(parseable_got)]
+    assert unparseable_got == unparseable_all[: len(unparseable_got)]
+    assert len(got) == min(300, len(classified))
 
 
 @pytest.mark.unit

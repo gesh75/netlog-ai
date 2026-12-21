@@ -66,3 +66,40 @@ Repo-only lessons for netlog-ai. Cross-repo lessons stay in `~/.cursor/AGENT_LEA
 - **Pattern:** Closed-loop ITSM incident management requires idempotent correlation between automated log analysis and ticketing systems (Jira Service Management, ServiceNow).
 - **Gotcha:** Dynamic syslog timestamps and per-device hostname differences cause naive integrations to create hundreds of duplicate tickets during a single network outage.
 - **Solution:** `generate_incident_fingerprint(fabric_or_site, root_cause_type, affected_entities)` generates a deterministic key `NETLOG-<SHA256>`. `enrich_incident()` uses this fingerprint as the Jira custom field or ServiceNow correlation ID: if an incident with the fingerprint already exists, it updates the work notes and remediation plan; otherwise, it creates a new ticket.
+
+### [2026-11-11] [classifier/kb] Actionable `_KB_PATTERNS` Categories Must Match `kb.KB` Keys (`classifier.py` / `kb.py`)
+- **Mistake:** Adding a FortiSwitch link-down / PoE fault rule in `classifier.py` with category `"switch"`, which caused `tests/test_kb_playbook_mapping.py::test_every_actionable_emitted_description_has_a_real_playbook` to fail because `get_playbook()` fell back to `_GENERIC_PLAYBOOK`.
+- **Root Cause:** `kb.KB` uses `"switching"` (not `"switch"`) as the category key for Layer-2/switch playbooks, and every non-info/non-low `_KB_PATTERNS` entry is strictly verified against `kb.KB` by CI tests.
+- **Anti-Pattern:** Inventing a new category string in `classifier.py` without checking `kb.KB` keys or running `pytest tests/test_kb_playbook_mapping.py`.
+- **Better Way:** Always match an existing top-level key in `kb.KB` (e.g., `"switching"`, `"wireless"`, `"security"`, `"traffic"`, `"interface"`, `"vpn"`) and run `.venv/bin/python -m pytest tests/test_kb_playbook_mapping.py -q` immediately after editing `classifier.py` or `kb.py`.
+
+### [2026-11-11] [fortios/snmp] FortiOS Syslog Grammar & Unprivileged macOS SNMP Trap Port (`sources/snmp_trap.py`)
+- **Mistake:** Expecting FortiOS WAN link events to match Cisco's `interface-state-change` or expecting `SnmpTrapSource` to bind UDP `162` (privileged) / `1162` (occupied on macOS) without root.
+- **Root Cause:** FortiOS v7.4 logs `action=interface-stat-change status=DOWN` (no `e` in `stat`) and `reason=4-Way Handshake timeout`. On macOS, UDP `<1024` requires root privileges.
+- **Anti-Pattern:** Running `netlog-ai serve` as `root` just to bind UDP `162`, or assuming standard Cisco syslog wording covers FortiGate events.
+- **Better Way:** Bind `SnmpTrapSource` on unprivileged UDP port `2162` (`NETLOG_SOURCE_traps_PORT=2162`) and set `trap-v2c-rport: 2162` on the FortiGate via REST API (`/api/v2/cmdb/system.snmp/community/1`). Include explicit FortiOS alternation patterns (`interface-stat-change`, `4-way handshake timeout`) in `classifier.py`.
+
+### [2026-11-11] [env/provider] Duplicate `.env` Keys & Persisted Runtime LLM Provider (`state.db` / `index.html`)
+- **Mistake:** Placing `LLM_PROVIDER=openai` at the top of `.env` while leaving an older `LLM_PROVIDER=ollama` at the bottom, or wondering why restarting `netlog-ai serve` stays on `ollama`.
+- **Root Cause:** Later lines in `.env` override earlier keys during dotenv parsing, and `netlog-ai` persists the active runtime provider in SQLite (`state.db`), which takes precedence over `.env` defaults until switched via UI or `POST /api/llm/provider`.
+- **Anti-Pattern:** Appending env vars blindly to `.env` without checking `grep -n '^LLM_PROVIDER=' .env` or forgetting to include new backend providers (`openai`) in the `<select id="llm-provider">` dropdown in `src/ai_log_analyzer/web/static/index.html`.
+- **Better Way:** Deduplicate `.env` keys, add every new provider to `index.html` `#llm-provider`, and verify active runtime selection with `curl -s http://127.0.0.1:6060/api/llm/status` (or switch live via `POST /api/llm/provider {"provider": "openai"}`).
+
+### [2026-11-11] [tests/hermetic] Live Local `Ollama` (`:11434`) & `.env` Sources Affecting Unit Tests
+- **Mistake:** Running `pytest` while `Ollama` (`127.0.0.1:11434`) is active and `.env` defines live `NETLOG_SOURCE_*` and `AI_LOG_ANALYZER_RAG_EMBEDDINGS=1`, causing keyword-only or empty-spool unit test assertions (`test_rag_semantic.py`, `test_web_v2_dashboard.py`) to observe `"hybrid"` mode or populated sources.
+- **Root Cause:** Module-level/import-time dotenv loading and unmocked localhost `:11434` probes detect the live operator environment when tests assume an offline clean room.
+- **Anti-Pattern:** Assuming `127.0.0.1:11434` is dead during local test runs on an AI workstation where Ollama runs 24/7.
+- **Better Way:** Isolate unit tests with `monkeypatch.delenv("AI_LOG_ANALYZER_RAG_EMBEDDINGS", raising=False)` and mock `OllamaEmbedder.is_available()` when testing fallback/keyword-only behavior.
+
+### [2026-12-02] [security/codeql] CodeQL Python ReDoS, FRR Allow-List Taint, Flask XSS & Path Guards
+- **Mistake / Failure Mode:**
+  1. `_FRR_VRF_VNI` used `(?:\s+[^\n]*\n)+?` and then `(?:[ \t]+[^\n]*\n)+?`, both flagged as `py/redos` because `\s` and `[^\n]` overlap with `[ \t]`/`\n`.
+  2. `adapters/frr.py:authorize_lab_containers` checked `if c in allow: names.append(c)` which preserved HTTP taint into `subprocess.run`, and `web/blueprints/analysis.py` passing `os.path.realpath` through `any(...startswith...)` caused downstream `py/path-injection` alerts (`#66–#73`) instead of stopping at `_path_allowed(p)`.
+  3. `reports.to_html_site()` interpolated unescaped `severity` (`class="finding sev-{sev}"`) and `score`, and `sites.py` returned raw `(text, 200, {"content-type": "text/markdown|text/yaml|text/x-python"})` tuples (`py/reflective-xss` `#57–#61`).
+  4. `gh api` failed inside sandboxed shells (`x509: certificate not trusted`) when HTTP proxy MITM cert env (`SSL_CERT_FILE`) was used only by Python `requests` / `curl`.
+- **Better Way:**
+  - Make repeating line groups strictly disjoint: `[ \t]+[^ \t\r\n][^\n]*\n`.
+  - Canonicalize allow-listed inputs from the trusted inventory (`canon = {n: n for n in inventory}; names.append(canon[c])`), and keep `Path(raw_path)` validated directly through `_path_allowed(p)` (`is_relative_to`, rejecting `~` prefixes up front) without untrusted `expanduser()`.
+  - HTML-escape all JSON-sourced attributes/text in `reports.py`, return non-HTML text reports as `Response(..., mimetype="text/plain; charset=utf-8", headers={"Content-Disposition": "attachment; ..."})`, add CSP on HTML reports, and never return raw `str(exc)` from broad `except Exception:` handlers (`remediation.py:227`).
+  - Keep `py/stack-trace-exposure` domain validation messages (`SafetyViolationError`, `BadCommand`, `SourceError`) and RFC 3414 SNMPv3 / `test_dedup` SHA-1 / `test_rbac_audit` `token_sha256` contracts intact (`test_web_remediation_itsm.py`, `test_dedup.py`, `test_rbac_audit.py` assert them).
+  - Query GitHub REST APIs via Python `requests` with `gh auth token` when `gh api` rejects the sandbox proxy TLS cert.

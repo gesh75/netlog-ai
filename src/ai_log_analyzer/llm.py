@@ -382,6 +382,8 @@ _HOST_STOPLIST = frozenset({
     "switch", "firewall", "n/a", "none", "-", "scrt-session",
 })
 
+_HOST_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
+
 _UNTRUSTED_TAG = "untrusted_data"
 _UNTRUSTED_TAG_RE = re.compile(rf"</?\s*{_UNTRUSTED_TAG}\b[^>]*>", re.IGNORECASE)
 
@@ -412,6 +414,7 @@ def entity_hints(hosts: Iterable[str] = (), vault: SanitizeVault | None = None) 
     """
     outer = _HINTS.get()
     names = {h.strip() for h in hosts if isinstance(h, str) and h.strip()}
+    names = {h for h in names if _HOST_TOKEN_RE.match(h)}
     names = {h for h in names if h.lower() not in _HOST_STOPLIST}
     merged = _EntityHints(hosts=outer.hosts | frozenset(names),
                            vault=vault if vault is not None else outer.vault)
