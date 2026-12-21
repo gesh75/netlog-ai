@@ -171,13 +171,12 @@ def test_entrypoint_smoke(tmp_path: Path) -> None:
     full = _fake_full_wheel(tmp_path / "full.whl", version=_project_version())
     lite = build_lite_wheel.build_lite_wheel(full, tmp_path / "dist")
 
+    # Unpack like micropip does (wheel install == unzip into site-packages);
+    # avoids depending on pip being present in the test venv.
     target = tmp_path / "site"
-    install = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--quiet", "--no-deps", "--no-index",
-         "--target", str(target), str(lite)],
-        capture_output=True, text=True, timeout=180, check=False,
-    )
-    assert install.returncode == 0, install.stderr
+    target.mkdir()
+    with zipfile.ZipFile(lite) as zout:
+        zout.extractall(target)
 
     env = {**os.environ, "PYTHONPATH": str(target), "LLM_PROVIDER": "disabled"}
     run = subprocess.run(

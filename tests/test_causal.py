@@ -1325,8 +1325,9 @@ def test_analyze_change_window_survives_severity_cap():
     assert "rt-01" in result.change_window["devices"]
     assert any("Change window" in b for b in result.executive_summary)
     assert any(n.get("category") == "config" for n in result.timeline)
-    # classified_events stays the severity-priority top-300 contract
-    assert all(e.category != "config" for e in result.classified_events)
+    # #17: config rows may surface in the reserved low-severity quota
+    # (7% of 300); the change-window reserve keeps the signal regardless.
+    assert sum(1 for e in result.classified_events if e.category == "config") <= 21
 
 
 def test_analyze_change_window_keeps_earliest_commit_per_device():
@@ -1370,7 +1371,8 @@ def test_analyze_change_window_keeps_earliest_commit_per_device():
     # earliest-per-host reserve must not refill the cap with rt-02 commits.
     assert any(n.get("category") == "routing" for n in result.timeline)
     assert sum(1 for n in result.timeline if n.get("category") != "config") >= 8
-    assert all(e.category != "config" for e in result.classified_events)
+    # #17: at most the reserved low-severity quota of config rows may show.
+    assert sum(1 for e in result.classified_events if e.category == "config") <= 21
 
 
 def test_analyze_change_window_names_earliest_host_when_configs_survive_top_k():
@@ -1441,7 +1443,8 @@ def test_analyze_late_commit_survives_severity_and_timeline_caps():
     assert "rt-01" in result.change_window["devices"]
     assert any("Change window" in b for b in result.executive_summary)
     assert any(n.get("category") == "config" for n in result.timeline)
-    assert all(e.category != "config" for e in result.classified_events)
+    # #17: config rows may surface in the reserved low-severity quota.
+    assert sum(1 for e in result.classified_events if e.category == "config") <= 21
 
 
 def test_analyze_timeline_keeps_storm_after_flap_flood_without_config():
@@ -1500,7 +1503,8 @@ def test_analyze_timeline_keeps_storm_after_config_flood():
     assert any(n.get("category") == "routing" for n in result.timeline)
     assert any("BGP" in (n.get("title") or "") for n in result.timeline)
     assert sum(1 for n in result.timeline if n.get("category") != "config") >= 8
-    assert all(e.category != "config" for e in result.classified_events)
+    # #17: at most the reserved low-severity quota of config rows may show.
+    assert sum(1 for e in result.classified_events if e.category == "config") <= 21
 
 
 def test_analyze_timeline_keeps_same_category_storm_after_routing_leftover():

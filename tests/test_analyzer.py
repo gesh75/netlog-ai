@@ -196,12 +196,16 @@ def test_scrub_placeholders_replaces_generic_when_no_real_host():
 
 
 @pytest.mark.unit
-def test_scrub_placeholders_keeps_bullet_when_real_host_present():
-    """If the bullet also names a real host, leave it alone — operator can still read it."""
+def test_scrub_placeholders_scrubs_absent_placeholder_even_with_real_host():
+    """A fabricated placeholder is scrubbed even beside a real host; a
+    placeholder-shaped name IN the inventory is real and stays."""
     from ai_log_analyzer.analyzer import _scrub_placeholders
     bullet = "BGP peer down on leaf1 (also called R1 by docs)"
     out = _scrub_placeholders(bullet, ["leaf1", "spine2"])
-    assert out == bullet  # untouched
+    assert "leaf1" in out
+    assert "R1" not in out
+    assert "[hostname?]" in out
+    assert _scrub_placeholders("BGP peer down on R1", ["R1", "leaf1"]) == "BGP peer down on R1"
 
 
 @pytest.mark.unit

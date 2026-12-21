@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import heapq
+import ipaddress
 import json
 import logging
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -73,6 +75,7 @@ _RECOVERY_DESCRIPTIONS: frozenset[str] = frozenset({
 _STATE_RANK: dict[str, int] = {"active": 0, "": 0, "flapping": 1, "recovered": 2, "up": 3}
 _CORRELATION_POOL = 2000
 _MAX_GROUP_ENTITIES = 200
+_MAX_TRACKED_HOSTS = 1000
 
 # Generic textbook placeholders the LLM falls back to when it ignores the
 # real inventory. Word-boundary matched, case-insensitive.
@@ -83,21 +86,88 @@ _PLACEHOLDER_RE: re.Pattern[str] = re.compile(
 )
 
 
+# A hostname/label interpolated into an LLM prompt must be one token: no
+# whitespace or newlines, so a crafted syslog hostname cannot break out of
+# its line and inject instructions. Labels wrapped in wrap_untrusted are
+# fenced as data; hostnames additionally pass this single-token check.
+_HOST_TOKEN_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
+
+def _is_host_token(token: str) -> bool:
+    """True for a single-token device name: hostname token or IPv6 literal."""
+    if _HOST_TOKEN_RE.match(token):
+        return True
+    try:
+        ipaddress.IPv6Address(token)
+    except ValueError:
+        return False
+    return True
+
+
+
+# One shared cap for every display truncation in this module. Text cut to
+# the cap carries a visible marker so a reader never mistakes a partial
+# sample or raw model reply for the complete text.
+_DISPLAY_CAP = 300
+_TRUNCATION_SUFFIX = "… [truncated]"
+
+
+def _cap_display(text: str, cap: int = _DISPLAY_CAP) -> str:
+    """Truncate to ``cap`` chars total, appending the marker when cut."""
+    if len(text) <= cap:
+        return text
+    keep = max(0, cap - len(_TRUNCATION_SUFFIX))
+    return text[:keep] + _TRUNCATION_SUFFIX
+
+
+def _valid_hostnames(hosts: Iterable[Any] | None) -> list[str]:
+    """Return the subset of ``hosts`` that are single-token hostnames."""
+    out: list[str] = []
+    for h in hosts or ():
+        if isinstance(h, str):
+            token = h.strip()
+            if _is_host_token(token):
+                out.append(token)
+    return out
+
+
+def _clamp_score(value: Any, default: int = 0) -> int:
+    """Validate an LLM-supplied score: numeric in, clamped 0-100 int out."""
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(0, min(100, int(number)))
+
+
+def _as_text(value: Any, fallback: str = "") -> str:
+    """Coerce an LLM field to text; containers fall back instead of leaking."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        return str(value)
+    return fallback
+
+
 def _scrub_placeholders(bullet: str, allowed_hostnames: list[str]) -> str:
     """Replace generic placeholders (R1, SW2, CR-01, spine-X) with a neutral
-    marker when the bullet doesn't otherwise reference a real hostname.
+    marker, judging each placeholder by inventory membership.
 
-    If the bullet already names at least one real host from the inventory,
-    we leave placeholders alone — the operator can still see the LLM's
-    intent. Otherwise we substitute '[hostname?]' so the lie is visible.
+    A placeholder-shaped name that IS in the inventory is a real device
+    (R1 can be a genuine hostname) and stays; any other placeholder is
+    scrubbed even when the bullet also names a real host — a fabricated
+    SW2 must not hide behind a genuine leaf1.
     """
     if not _PLACEHOLDER_RE.search(bullet):
         return bullet
-    bullet_lc = bullet.lower()
-    has_real_host = any(h and h in bullet_lc for h in allowed_hostnames)
-    if has_real_host:
-        return bullet
-    return _PLACEHOLDER_RE.sub("[hostname?]", bullet)
+    inventory = {h.lower() for h in allowed_hostnames if h}
+    def _repl(m: re.Match[str]) -> str:
+        return m.group(0) if m.group(0).lower() in inventory else "[hostname?]"
+
+    return _PLACEHOLDER_RE.sub(_repl, bullet)
 
 
 @dataclass
@@ -189,7 +259,7 @@ class AnalysisResult:
             "timeline": self.timeline,
             "blast": self.blast,
             "change_window": self.change_window,
-            "sanitize_diff": self.sanitize_diff,
+            "sanitize_diff": {k: v for k, v in (self.sanitize_diff or {}).items() if k != "original"},
             "handoff": self.handoff,
             "repeat_offenders": self.repeat_offenders,
             "netbox": self.netbox,
@@ -299,6 +369,7 @@ def deep_analyze(
     """
     fallback = kb.lookup(category, description)
     evidence = evidence or []
+    devices = _valid_hostnames(devices)
 
     if len(devices) == 1:
         dev_ctx = f"Single device affected: {devices[0]}. Likely isolated issue."
@@ -335,11 +406,11 @@ def deep_analyze(
         # descriptions, BGP notification payloads) — fence it as data.
         user_prompt = (
             f"INCIDENT CONTEXT\n"
-            f"Category: {category}\n"
+            f"Category:\n{llm.wrap_untrusted(str(category), 'category')}\n"
             f"Description:\n{llm.wrap_untrusted(safe_description, 'event_description')}\n"
             f"Occurrences: {count}\n"
-            f"Affected devices ({len(devices)}): {', '.join(devices[:5]) if devices else 'unknown'}\n"
-            f"Platform hint: {platform_hint or 'mixed (frr/junos/eos)'}\n"
+            f"Affected devices ({len(devices)}):\n{llm.wrap_untrusted(', '.join(devices[:5]) if devices else 'unknown', 'hostnames')}\n"
+            f"Platform hint:\n{llm.wrap_untrusted(str(platform_hint or 'mixed (frr/junos/eos)'), 'platform')}\n"
             f"Sample log lines:\n{llm.wrap_untrusted(samples, 'log_samples')}\n\n"
         )
         if evidence:
@@ -348,7 +419,7 @@ def deep_analyze(
                             f"{llm.wrap_untrusted(safe_evidence, 'evidence')}\n{rag.CITATION_RULES}\n\n")
         user_prompt += "Produce the 5-phase incident playbook now."
         with llm.entity_hints(hosts=devices):
-            text = llm.query(_DEEP_SYSTEM_PROMPT, user_prompt, max_tokens=1500)
+            text = llm.query(_DEEP_SYSTEM_PROMPT, user_prompt, max_tokens=4096)
         if text:
             llm_result = _try_parse_json(text)
 
@@ -364,32 +435,57 @@ def deep_analyze(
     return shaped
 
 
+_EXPECTED_PHASES = frozenset({"diagnose", "mitigate", "remediate", "verify", "optimize"})
+
+
+def _is_complete_phase_set(phases: list[dict]) -> bool:
+    """True only when all five playbook phases are present with actions."""
+    names = {str(p.get("name", "")).strip().lower() for p in phases if isinstance(p, dict)}
+    if not _EXPECTED_PHASES <= names:
+        return False
+    return all(p.get("actions") for p in phases if isinstance(p, dict))
+
+
 def _shape(parsed: dict, fallback: dict, dev_ctx: str, urgency: str,
            sample_messages: list[str], llm_powered: bool) -> dict[str, Any]:
     # Model-generated CLI passes the destructive-command guardrail; the
     # curated KB fallback is human-reviewed content and is left as-is.
     blocked: list[dict[str, str]] = []
     llm_phases = _normalize_phases(parsed.get("phases") or [])
-    if llm_phases:
+    llm_phases_complete = _is_complete_phase_set(llm_phases)
+    if llm_phases_complete:
         phases = screen_phases(llm_phases, blocked)
     else:
         phases = _normalize_phases(fallback.get("phases", []))
     preventive = parsed.get("preventive_config")
+    preventive_from_llm = bool(preventive)
     if preventive:
         preventive = screen_llm_cli(preventive, blocked)
     else:
         preventive = fallback.get("preventive_config", [])
+    provenance = {
+        "root_cause": "llm" if parsed.get("root_cause") else "kb_fallback",
+        "risk": "llm" if parsed.get("risk") else "kb_fallback",
+        "phases": "llm" if llm_phases_complete else "kb_fallback",
+        "preventive_config": "llm" if preventive_from_llm else "kb_fallback",
+        "monitoring": "llm" if isinstance(parsed.get("monitoring"), list) and parsed.get("monitoring") else "kb_fallback",
+        "timeline": "llm" if parsed.get("timeline") else "kb_fallback",
+    }
+    monitoring = parsed.get("monitoring")
+    if not isinstance(monitoring, list) or not monitoring:
+        monitoring = fallback.get("monitoring", [])
     return {
-        "root_cause":        parsed.get("root_cause") or fallback.get("root_cause", ""),
-        "risk":              parsed.get("risk") or fallback.get("risk", ""),
+        "root_cause":        _as_text(parsed.get("root_cause")) or _as_text(fallback.get("root_cause", "")),
+        "risk":              _as_text(parsed.get("risk")) or _as_text(fallback.get("risk", "")),
         "phases":            phases,
         "preventive_config": preventive,
-        "monitoring":        parsed.get("monitoring") or fallback.get("monitoring", []),
-        "timeline":          parsed.get("timeline") or fallback.get("timeline", "P3"),
+        "monitoring":        monitoring,
+        "timeline":          _as_text(parsed.get("timeline")) or _as_text(fallback.get("timeline", "")) or "P3",
         "device_context":    dev_ctx,
         "urgency":           urgency,
         "sample_messages":   sample_messages[:5],
         "llm_powered":       llm_powered,
+        "provenance":        provenance,
         "guardrail_blocked": blocked,
     }
 
@@ -476,13 +572,36 @@ def _try_parse_json(text: str) -> dict | None:
             last_nl = repaired.rfind("\n")
             if last_nl > 0:
                 repaired = repaired[:last_nl]
-        # Close unbalanced braces and brackets
-        opens_curly = repaired.count("{") - repaired.count("}")
-        opens_square = repaired.count("[") - repaired.count("]")
-        if opens_square > 0:
-            repaired += "]" * opens_square
-        if opens_curly > 0:
-            repaired += "}" * opens_curly
+        # Close unbalanced braces/brackets with a string-aware scan: braces
+        # inside JSON strings are data, not structure, so a plain count
+        # adds spurious closers and corrupts repairable replies.
+        def _scan(s: str) -> tuple[list[str], bool, int]:
+            stack: list[str] = []
+            in_str = False
+            esc = False
+            str_start = -1
+            for i, ch in enumerate(s):
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        in_str = False
+                elif ch == '"':
+                    in_str = True
+                    str_start = i
+                elif ch in "{[":
+                    stack.append(ch)
+                elif ch in "}]" and stack:
+                    stack.pop()
+            return stack, in_str, str_start
+
+        stack, in_str, str_start = _scan(repaired)
+        if in_str and str_start >= 0:
+            repaired = repaired[:str_start].rstrip().rstrip(",")
+            stack, _, _ = _scan(repaired)
+        repaired += "".join("}" if c == "{" else "]" for c in reversed(stack))
         try:
             obj = json.loads(repaired)
             return obj if isinstance(obj, dict) else None
@@ -516,10 +635,13 @@ def _group_actionable(e: ClassifiedEvent, seen: dict, seq: int,
         "description": e.description,
         "count": 0,
         "devices": set(),
+        "devices_seen": set(),  # every distinct host (exact count)
         "msg_heap": [],
         "entities": set(),
         "plain": set(),     # devices with events that carry no entity identity
         "capped": False,    # entity / plain sample hit _MAX_GROUP_ENTITIES
+        "overflow": 0,      # distinct entities/hosts seen past the cap
+        "overflow_entities": set(),
     })
     bucket["count"] += 1
     sample = bucket["entities"] if entity is not None else bucket["plain"]
@@ -527,9 +649,16 @@ def _group_actionable(e: ClassifiedEvent, seen: dict, seq: int,
         sample.add(entity if entity is not None else e.hostname)
     elif (entity if entity is not None else e.hostname) not in sample:
         bucket["capped"] = True
+        overflow_entities = bucket.setdefault("overflow_entities", set())
+        if len(overflow_entities) < _MAX_GROUP_ENTITIES:
+            overflow_entities.add(entity if entity is not None else e.hostname)
+        bucket["overflow"] = len(overflow_entities)
     if e.hostname:
-        bucket["devices"].add(e.hostname)
-    entry = (e.timestamp, -seq, e.message[:300])
+        bucket.setdefault("devices_seen", set()).add(e.hostname)
+        if (e.hostname in bucket["devices"]
+                or len(bucket["devices"]) < _MAX_TRACKED_HOSTS):
+            bucket["devices"].add(e.hostname)
+    entry = (event_time(e) or datetime.min, -seq, _cap_display(e.message))
     if len(bucket["msg_heap"]) < 5:
         heapq.heappush(bucket["msg_heap"], entry)
     elif entry > bucket["msg_heap"][0]:
@@ -570,6 +699,18 @@ def _active_incident_counts(seen: dict, entity_report: dict | None = None) -> di
             if state is None or state.status in ("active", "flapping"):
                 bucket.add(ent)
         bucket.update(("", host, b["description"]) for host in b.get("plain") or ())
+        # Overflow term (#10): distinct entities past the sample cap are
+        # real problems the capped sample cannot name. Repeats of the same
+        # omitted entity count once; at most _MAX_GROUP_ENTITIES distinct
+        # overflow entities are tracked per group.
+        overflow_entities = b.get("overflow_entities")
+        overflow = (len(overflow_entities) if overflow_entities is not None
+                    else int(b.get("overflow") or 0))
+        if overflow:
+            bucket.update(
+                ("", f"__overflow__{i}", b["description"])
+                for i in range(min(overflow, _MAX_GROUP_ENTITIES))
+            )
     return {sev: len(keys) for sev, keys in found.items()}
 
 
@@ -598,6 +739,7 @@ def _finalize_action_items(seen: dict, llm_top_n: int = 3,
     for idx, key in enumerate(sorted_keys):
         b = seen[key]
         all_devices = sorted(b["devices"])
+        exact_device_count = len(b.get("devices_seen") or all_devices)
         devices = all_devices[:10]
         # Heap → newest-first message list (ts desc, then arrival order)
         messages = [m for _, _, m in sorted(b["msg_heap"], reverse=True)]
@@ -611,7 +753,7 @@ def _finalize_action_items(seen: dict, llm_top_n: int = 3,
             sample_messages=messages,
             skip_llm=(idx >= llm_top_n),
             evidence=evidence,
-            device_total=len(all_devices),
+            device_total=exact_device_count,
         )
         items.append(ActionItem(
             severity=b["severity"],
@@ -619,7 +761,7 @@ def _finalize_action_items(seen: dict, llm_top_n: int = 3,
             description=b["description"],
             count=b["count"],
             devices=devices,
-            device_count=len(all_devices),
+            device_count=exact_device_count,
             sample_messages=messages[:3],
             deep_analysis=deep,
             state=states[key][0],
@@ -636,6 +778,8 @@ def _finalize_action_items(seen: dict, llm_top_n: int = 3,
 def _count_device(e: ClassifiedEvent, by_host: dict) -> None:
     """Fold one event into per-device counters (streaming-safe, O(devices))."""
     if not e.hostname:
+        return
+    if e.hostname not in by_host and len(by_host) >= _MAX_TRACKED_HOSTS:
         return
     bucket = by_host.setdefault(e.hostname, {
         "hostname": e.hostname, "total": 0,
@@ -660,6 +804,38 @@ def _extract_top_devices(events: Iterable[ClassifiedEvent], limit: int = 20) -> 
     return _finalize_top_devices(by_host, limit)
 
 
+_BULLET_RE: re.Pattern[str] = re.compile(r"^\s*(?:[\u2022\-*]|\d+[.)])\s+")
+
+
+def _split_bullets(text: str) -> list[str]:
+    """Split model output into bullets on bullet prefixes only.
+
+    Wrapped continuation lines join the previous bullet instead of becoming
+    bullets of their own. A final line without terminator/trailing newline
+    is kept — the prompt does not require trailing punctuation, so a
+    complete bullet must not be mistaken for token-limit truncation. Only
+    a tail ending on an explicit continuation marker (hyphen, comma, open
+    bracket ...) is treated as cut off and dropped.
+    """
+    lines = text.split("\n")
+    if lines and not text.endswith("\n"):
+        last = lines[-1].rstrip()
+        if last and last[-1] in "-/,;:([{":
+            lines = lines[:-1]
+    bullets: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        m = _BULLET_RE.match(line)
+        if m:
+            bullets.append(line[m.end():].strip())
+        elif bullets:
+            bullets[-1] = f"{bullets[-1]} {stripped}".strip()
+        # Lines before the first bullet are preamble: ignore them.
+    return [b for b in bullets if b][:6]
+
+
 def _executive_summary(
     sev_counts: dict[str, int],
     cat_counts: dict[str, int],
@@ -676,7 +852,8 @@ def _executive_summary(
         # without bound.
         anchor_items = items[:5]
         allowed_hostnames = sorted({
-            h.lower() for a in anchor_items for h in (a.devices or [])[:5] if h
+            h.lower() for a in anchor_items for h in _valid_hostnames(a.devices)[:5]
+            if _is_host_token(h)
         })
         omitted_hostnames = sum(len(a.devices or []) for a in items) - sum(
             min(5, len(a.devices or [])) for a in anchor_items
@@ -693,7 +870,7 @@ def _executive_summary(
         )
         top = [
             f"{a.severity.upper()} | {sanitize(a.description, mask_pii=True)[0]} "
-            f"({a.count}× on {', '.join(a.devices[:5]) if a.devices else 'unknown'})"
+            f"({a.count}× on {', '.join(_valid_hostnames(a.devices)[:5]) if a.devices else 'unknown'})"
             for a in items[:5]
         ]
         top_block = "\n".join(f"  - {t}" for t in top) if top else "  (none)"
@@ -711,11 +888,13 @@ def _executive_summary(
         with llm.entity_hints(hosts=allowed_hostnames):
             text = llm.query(sys_prompt, user_prompt, max_tokens=400)
         if text:
-            bullets = [line.strip().lstrip("•- ").strip() for line in text.split("\n") if line.strip()]
-            bullets = [b for b in bullets if b][:6]
+            bullets = _split_bullets(text)
             # Post-validation: flag bullets that mention obvious placeholders.
             # We rewrite them rather than drop, so the operator still gets info.
-            bullets = [_scrub_placeholders(b, allowed_hostnames) for b in bullets]
+            inventory_hostnames = sorted({
+                h.lower() for a in items for h in _valid_hostnames(a.devices)
+            })
+            bullets = [_scrub_placeholders(b, inventory_hostnames) for b in bullets]
             if bullets:
                 return bullets, True
 
@@ -757,6 +936,8 @@ def _push_newest(heap: list, entry: tuple, cap: int) -> None:
 
 def _pin_earliest(slot: dict[str, tuple], entry: tuple, hostname: str) -> None:
     key = hostname or ""
+    if key not in slot and len(slot) >= _MAX_TRACKED_HOSTS:
+        return
     prev = slot.get(key)
     if prev is None:
         slot[key] = entry
@@ -824,6 +1005,10 @@ def _aggregate_stream_ex(
     sev_counts: dict[str, int] = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
     cat_counts: dict[str, int] = {}
     buckets: dict[str, list] = {sev: [] for sev in SEV_ORDER}
+    # Unparseable-stamp events never occupy newest-N heap slots (above);
+    # they wait in this bounded overflow (earliest arrivals per severity,
+    # at most top_k each) and fill only slots the parseable quotas leave.
+    overflow_unparsed: dict[str, list] = {sev: [] for sev in SEV_ORDER}
     config_heap: list = []
     first_config: dict[str, tuple] = {}
     groups: dict[tuple[str, str], dict] = {}
@@ -849,19 +1034,53 @@ def _aggregate_stream_ex(
         parsed = event_time(e)
         # Unparseable stamps must not occupy newest-N slots or win the
         # earliest-per-host pin (mixed FRR/ISO/RFC3164/Loki streams).
-        newest = (parsed or datetime.min, -seq, e)
-        _push_newest(buckets.setdefault(e.severity, []), newest, top_k)
-        if e.category == "config":
-            _push_newest(config_heap, newest, _CONFIG_RESERVE)
-            _pin_earliest(first_config, (parsed or datetime.max, -seq, e), e.hostname)
+        # They still count in sev/cat/groups above; they simply never enter
+        # a newest-N heap, matching this comment.
+        if parsed is not None:
+            newest = (parsed, -seq, e)
+            _push_newest(buckets.setdefault(e.severity, []), newest, top_k)
+            if e.category == "config":
+                _push_newest(config_heap, newest, _CONFIG_RESERVE)
+                _pin_earliest(first_config, newest, e.hostname)
+        elif len(overflow_unparsed.setdefault(e.severity, [])) < top_k:
+            overflow_unparsed[e.severity].append((e.timestamp, seq, e))
 
-    top_events: list[ClassifiedEvent] = []
-    for sev in sorted(buckets, key=lambda s: SEV_ORDER.get(s, 5)):
-        top_events.extend(
-            e for _, _, e in sorted(buckets[sev], key=lambda t: t[:2], reverse=True)
-        )
-        if len(top_events) >= top_k:
+    # Reserve a quota per severity first, then fill leftover slots in
+    # severity order. Without the reserve, 300 critical rows hide every
+    # high/medium/low event from the display cap entirely.
+    _QUOTA_FRACTION = {"critical": 0.40, "high": 0.30, "medium": 0.20, "low": 0.07, "info": 0.03}
+    ordered_sevs = sorted(buckets, key=lambda s: SEV_ORDER.get(s, 5))
+    ranked: dict[str, list] = {
+        sev: sorted(buckets[sev], key=lambda t: t[:2], reverse=True) for sev in ordered_sevs
+    }
+    alloc: dict[str, int] = {
+        sev: min(len(ranked[sev]), int(top_k * _QUOTA_FRACTION.get(sev, 0.0)))
+        for sev in ordered_sevs
+    }
+    remaining = top_k - sum(alloc.values())
+    for sev in ordered_sevs:
+        if remaining <= 0:
             break
+        extra = min(remaining, len(ranked[sev]) - alloc[sev])
+        alloc[sev] += extra
+        remaining -= extra
+    top_events: list[ClassifiedEvent] = []
+    for sev in ordered_sevs:
+        top_events.extend(e for _, _, e in ranked[sev][: alloc[sev]])
+    # Leftover slots only: unparseable events in severity order, then the
+    # same timestamp-desc/arrival order classify_events() would produce.
+    slots_left = top_k - len(top_events)
+    if slots_left > 0:
+        for sev in ordered_sevs:
+            if slots_left <= 0:
+                break
+            pending = sorted(
+                overflow_unparsed.get(sev, ()),
+                key=lambda t: (t[0], -t[1]), reverse=True,
+            )
+            take = pending[:slots_left]
+            top_events.extend(e for _, _, e in take)
+            slots_left -= len(take)
     config_events = _merge_config_reserve(config_heap, first_config)
     pool_events = corr_pool.events()
     extras = {"entities": entities, "bgp": bgp, "corr_pool": pool_events, "corr_dropped": corr_pool.dropped,
@@ -901,11 +1120,17 @@ def _event_to_raw_line(event: LogEvent) -> str:
     return event.message
 
 
-def _dedup_events(events: Iterable[LogEvent]) -> list[LogEvent]:
-    """Compress syslog bursts before classification. Materializes the stream."""
-    lines = [_event_to_raw_line(event) for event in events]
+def _dedup_events(events: Iterable[LogEvent]) -> Iterable[LogEvent]:
+    """Compress syslog bursts before classification, streaming the input.
+
+    Lines flow into the deduplicator lazily and clusters are yielded one at
+    a time, so this step adds no full materialization of the event stream
+    (the deduplicator itself keeps at most its configured cluster count).
+    """
+    lines = (_event_to_raw_line(event) for event in events)
     result = NetworkLogDeduplicator().deduplicate(lines)
-    return list(parse_lines(cluster.to_compact_line() for cluster in result.clusters))
+    for cluster in result.clusters:
+        yield from parse_lines([cluster.to_compact_line()])
 
 
 def analyze(
@@ -1027,6 +1252,14 @@ def _analyze_inner(
     top_devices = _finalize_top_devices(by_host)
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+    # Noise suppression must land before journaling below, so the stored
+    # incident record carries the same suppressed_by flags as the result.
+    for item in action_items:
+        if not item.suppressed_by:
+            noise_rule = is_noise_suppressed(item.description, devices=item.devices)
+            if noise_rule is not None:
+                item.suppressed_by = noise_rule.rule_id
+
     # Opt-in incident memory: stamp each action item with its recurrence
     # history from prior runs, then journal this run (env-gated, local-only).
     repeats: list[dict] = []
@@ -1048,7 +1281,6 @@ def _analyze_inner(
         if samples else {"sanitized": "", "total": 0, "by_rule": {}}
     )
     sdiff = {
-        "original": samples,
         "sanitized": sdiff.get("sanitized", ""),
         "total": sdiff.get("total", 0),
         "by_rule": sdiff.get("by_rule", {}),
@@ -1073,12 +1305,6 @@ def _analyze_inner(
         evpn_causal_hypotheses(causal_events, manifest=site_manifest)
         if want_evpn else {}
     )
-
-    for item in action_items:
-        if not item.suppressed_by:
-            noise_rule = is_noise_suppressed(item.description, devices=item.devices)
-            if noise_rule is not None:
-                item.suppressed_by = noise_rule.rule_id
 
     verify_packs = build_packs_for_analysis([a.to_dict() for a in action_items], top_events)
 
@@ -1190,15 +1416,15 @@ def optimize_config(
         cfg_truncated = safe_config
 
     user_prompt = (
-        f"DEVICE: {hostname}\n"
-        f"PLATFORM: {platform}\n"
+        f"DEVICE:\n{llm.wrap_untrusted(str(hostname), 'hostname')}\n"
+        f"PLATFORM:\n{llm.wrap_untrusted(str(platform), 'platform')}\n"
         f"{llm.wrap_untrusted(events_section, 'recent_events') if events_section else ''}\n\n"
         f"RUNNING CONFIG:\n{llm.wrap_untrusted(cfg_truncated, 'running_config')}\n\n"
         f"Analyze the config + events. Identify resilience gaps, security weaknesses, "
         f"missing monitoring, and convergence improvements. Output the JSON now."
     )
 
-    with llm.entity_hints(hosts=[hostname]):
+    with llm.entity_hints(hosts=_valid_hostnames([hostname])):
         text = llm.query(_OPTIMIZE_SYSTEM_PROMPT, user_prompt, max_tokens=4096)
     if not text:
         return {
@@ -1213,7 +1439,7 @@ def optimize_config(
     if not parsed:
         return {
             "summary": "LLM returned non-JSON response — could not parse.",
-            "raw": text[:2000],
+            "raw": _cap_display(text, 2000),
             "findings": [],
             "monitoring_gaps": [],
             "score": 0,
@@ -1231,10 +1457,13 @@ def optimize_config(
             for f in parsed["findings"]
         ]
     parsed["guardrail_blocked"] = blocked
-    parsed.setdefault("findings", [])
-    parsed.setdefault("monitoring_gaps", [])
-    parsed.setdefault("summary", "")
-    parsed.setdefault("score", 0)
+    if not isinstance(parsed.get("findings"), list):
+        parsed["findings"] = []
+    if not isinstance(parsed.get("monitoring_gaps"), list):
+        parsed["monitoring_gaps"] = []
+    parsed["summary"] = _as_text(parsed.get("summary"))
+    parsed["score"] = _clamp_score(parsed.get("score", 0))
+    parsed["review_status"] = "unreviewed_proposal"
     return parsed
 
 
@@ -1322,7 +1551,7 @@ def analyze_site(
         return {
             "site_id": site_id,
             "site_summary": "LLM disabled — cannot run cross-device analysis.",
-            "topology": {"devices_seen": [d["hostname"] for d in devices]},
+            "topology": {"devices_seen": [d.get("hostname") for d in devices if d.get("hostname")]},
             "cross_device_findings": [],
             "monitoring_gaps": [],
             "site_score": 0,
@@ -1338,6 +1567,10 @@ def analyze_site(
     running_total = 0
     devices_seen: list[str] = []
     for d in devices:
+        hostname = d.get("hostname") or ""
+        if not isinstance(hostname, str) or not _is_host_token(hostname.strip()):
+            continue
+        hostname = hostname.strip()
         cfg = d.get("config_text") or ""
         if not cfg:
             continue
@@ -1345,26 +1578,33 @@ def analyze_site(
         # can carry live-fetched or user-supplied raw configs, so scrub secrets
         # + PII here before anything reaches an external LLM.
         safe_cfg, _ = sanitize(cfg, mask_pii=True)
-        trimmed = safe_cfg[:PER_DEVICE_CHARS]
         if len(safe_cfg) > PER_DEVICE_CHARS:
-            trimmed += f"\n... [config truncated, original {len(safe_cfg)} chars] ..."
+            head = safe_cfg[: int(PER_DEVICE_CHARS * 0.7)]
+            tail = safe_cfg[-int(PER_DEVICE_CHARS * 0.3):]
+            trimmed = (
+                f"{head}\n... [config truncated, original {len(safe_cfg)} chars] ...\n{tail}"
+            )
+        else:
+            trimmed = safe_cfg
         block = (
-            f"\n\n========== DEVICE: {d['hostname']} ==========\n"
+            f"\n\n========== DEVICE: {hostname} ==========\n"
             f"FUNCTION: {d.get('function', 'unknown')}  |  PLATFORM: {d.get('platform', 'unknown')}\n"
             f"{llm.wrap_untrusted(trimmed, 'running_config')}"
         )
-        if running_total + len(block) > TOTAL_BUDGET:
+        included = running_total + len(block) <= TOTAL_BUDGET
+        if not included:
             block = (
-                f"\n\n========== DEVICE: {d['hostname']} (SKIPPED - budget) ==========\n"
+                f"\n\n========== DEVICE: {hostname} (SKIPPED - budget) ==========\n"
                 f"FUNCTION: {d.get('function', 'unknown')}\n"
             )
         device_blocks.append(block)
-        devices_seen.append(d["hostname"])
+        if included:
+            devices_seen.append(hostname)
         running_total += len(block)
 
     user_prompt = (
-        f"SITE: {site_id}\n"
-        f"DEVICES IN BUNDLE: {len(devices_seen)} ({', '.join(devices_seen)})\n"
+        f"SITE:\n{llm.wrap_untrusted(str(site_id), 'site')}\n"
+        f"DEVICES IN BUNDLE: {len(devices_seen)}\n{llm.wrap_untrusted(', '.join(devices_seen), 'hostnames')}\n"
         f"{''.join(device_blocks)}\n\n"
         f"Produce the cross-device analysis JSON now."
     )
@@ -1387,7 +1627,7 @@ def analyze_site(
         return {
             "site_id": site_id,
             "site_summary": "LLM returned non-JSON response — could not parse.",
-            "raw": text[:6000],
+            "raw": _cap_display(text, 6000),
             "raw_length": len(text),
             "topology": {"devices_seen": devices_seen},
             "cross_device_findings": [],
@@ -1409,7 +1649,11 @@ def analyze_site(
             for f in parsed["cross_device_findings"]
         ]
     parsed["guardrail_blocked"] = blocked
-    parsed.setdefault("monitoring_gaps", [])
-    parsed.setdefault("site_summary", parsed.pop("summary", "") if "summary" in parsed else "")
-    parsed.setdefault("site_score", parsed.pop("score", 0) if "score" in parsed else 0)
+    if not isinstance(parsed.get("monitoring_gaps"), list):
+        parsed["monitoring_gaps"] = []
+    parsed["site_summary"] = _as_text(parsed.get("site_summary", parsed.pop("summary", "") if "summary" in parsed else ""))
+    parsed["site_score"] = _clamp_score(parsed.get("site_score", parsed.pop("score", 0) if "score" in parsed else 0))
+    if not isinstance(parsed.get("cross_device_findings"), list):
+        parsed["cross_device_findings"] = []
+    parsed["review_status"] = "unreviewed_proposal"
     return parsed
