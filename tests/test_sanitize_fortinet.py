@@ -69,6 +69,7 @@ def test_serial_hostname_redacted_preserving_quotes():
 def test_normal_hostnames_survive():
     for line in (
         "set hostname edge-fw-01",
+        "set hostname branchrouter01",
         "set hostname FortiGate-81F",
         'set hostname "core-switch-01"',
     ):
@@ -106,6 +107,22 @@ def test_mac_false_positives_survive():
     )
     out, _ = sanitize(text, mask_pii=True)
     assert out == text
+
+
+def test_mac_skipped_when_mask_mac_false():
+    out, _ = sanitize("hw aa:bb:cc:dd:ee:ff up", mask_pii=True, mask_mac=False)
+    assert "aa:bb:cc:dd:ee:ff" in out
+
+
+def test_gateway_chain_tokenizes_macs_reversibly():
+    text = "hw aa:bb:cc:dd:ee:ff and 11:22:33:44:55:66"
+    safe, _ = sanitize(text, mask_pii=True, mask_mac=False, mask_public_ip=False)
+    vault = SanitizeVault()
+    tokenized = vault.tokenize(safe)
+    assert "aa:bb:cc:dd:ee:ff" not in tokenized
+    assert "11:22:33:44:55:66" not in tokenized
+    assert len(vault) >= 2
+    assert vault.detokenize(tokenized) == text
 
 
 def test_mac_roundtrip_via_vault():

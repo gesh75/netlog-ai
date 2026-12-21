@@ -341,12 +341,13 @@ _PII_RULES: list = [
         "<REDACTED-MAC>",
     ),
     # Unchanged default hostnames ARE the serial (`set hostname <serial>`,
-    # quoted or not): 12-20 alnum chars with a digit. Hyphenated names
-    # (edge-fw-01, FortiGate-81F) survive.
+    # quoted or not): 12-20 alnum chars with a digit and an uppercase
+    # letter. Lowercase assigned names (branchrouter01) and hyphenated
+    # names (edge-fw-01, FortiGate-81F) survive.
     (
         "serial-hostname",
         re.compile(
-            r"(\bset[ \t]+hostname[ \t]+)(?=\"?[A-Za-z0-9]*\d)"
+            r"(\bset[ \t]+hostname[ \t]+)(?=\"?(?=[A-Za-z0-9]*[A-Z])[A-Za-z0-9]*\d)"
             r"(\"[A-Za-z0-9]{12,20}\"|[A-Za-z0-9]{12,20})"
         ),
         _redact_serial_hostname,
@@ -472,15 +473,21 @@ def sanitize(
     mask_public_ip: bool | None = None,
     *,
     prefix_preserving: bool | None = None,
+    mask_mac: bool = True,
 ) -> tuple[str, int]:
     """Redact secrets (and optionally PII) from a config blob.
 
     ``mask_public_ip`` defaults to ``mask_pii``. The LLM gateway passes
     ``False`` because its reversible vault tokenizes every address instead.
+    ``mask_mac=False`` likewise skips the irreversible MAC rule so the
+    gateway vault can tokenize MACs reversibly (distinct tokens).
 
     Returns (sanitized_text, total_redactions).
     """
-    out, total = _apply_rules(text, _RULES + _PII_RULES if mask_pii else _RULES)
+    rules = _RULES + _PII_RULES if mask_pii else _RULES
+    if not mask_mac:
+        rules = [r for r in rules if r[0] != "mac-address"]
+    out, total = _apply_rules(text, rules)
     if mask_pii if mask_public_ip is None else mask_public_ip:
         out, n = _mask_public_ipv4(out, prefix_preserving=prefix_preserving)
         total += n

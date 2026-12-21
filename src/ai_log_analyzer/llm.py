@@ -608,8 +608,8 @@ def _query(system_prompt: str, user_prompt: str, max_tokens: int) -> str | None:
     hints = _HINTS.get()
     # An empty vault is falsy (it defines __len__) — test identity, not truthiness.
     vault = hints.vault if hints.vault is not None else SanitizeVault()
-    # Gate 1: secrets + PII. Public IPs are left for the reversible vault.
-    safe_user, redactions = sanitize(user_prompt or "", mask_pii=True, mask_public_ip=False)
+    # Gate 1: secrets + PII. Public IPs and MACs are left for the vault.
+    safe_user, redactions = sanitize(user_prompt or "", mask_pii=True, mask_public_ip=False, mask_mac=False)
     system = (system_prompt or "") + _INJECTION_GUARD
 
     for name in provider_order(configured):
