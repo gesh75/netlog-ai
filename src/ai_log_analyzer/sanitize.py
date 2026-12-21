@@ -11,11 +11,14 @@ Two layers:
     - Certificate / private-key blobs (PEM, PGP armor, truncated blocks)
     - Generic credentials: ``password=``/``token=``/``api_key=`` pairs, HTTP
       ``Authorization`` headers, URL userinfo, cloud/API token prefixes
+    - FortiOS ``ENC`` blobs on ``set`` lines (``set api-key ENC ...``)
 
   PII (opt-in via mask_pii=True):
     - Usernames (Junos `user NAME { ... }` / EOS `username NAME ...`)
     - Public IPv4 addresses (kept private RFC1918 / link-local / loopback)
     - SSH key comments (often contain emails / employee IDs)
+    - MAC addresses, Fortinet hardware serials (incl. serial
+      hostnames), FortiOS device geo coordinates
 
 Returns (sanitized_text, redaction_count). For per-rule breakdown use sanitize_report().
 
@@ -189,6 +192,14 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
                 r"|sk-(?:ant-|proj-)[A-Za-z0-9_-]{20,200}|sk-[A-Za-z0-9]{32,200}"
                 r"|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})(?![A-Za-z0-9_-])"),
      "<REDACTED-TOKEN>"),
+    # FortiOS encrypted values on `set` lines — `set api-key ENC <blob>`,
+    # psksecret/password ENC blobs. `ENC` marker + long blob is
+    # credential-shaped; the lookahead keeps re-runs idempotent.
+    (
+        "fortios-enc-secret",
+        re.compile(r"(\bset[ \t]+[\w-]+[ \t]+)ENC[ \t]+(?![<\s])[A-Za-z0-9+/=_-]{20,}"),
+        r"\1ENC <REDACTED>",
+    ),
     # Modular-crypt hashes ($1$ md5, $5$/$6$ sha, $8$/$9$ Cisco, $y$ yescrypt, ...) anywhere.
     ("crypt-hash",
      re.compile(r"(?<![\w$])\$(?:1|5|6|7|8|9|y|2[abxy])\$[A-Za-z0-9./$=,+-]{6,}"),
@@ -264,6 +275,14 @@ def _hash_token(text: str, salt: str = "ai-log-analyzer") -> str:
     return hmac.new(_pseudonym_key(), f"{salt}:{text}".encode(), hashlib.sha256).hexdigest()[:8]
 
 
+def _redact_serial_hostname(match: re.Match) -> str:
+    """Preserve quoting around a redacted serial-shaped hostname value."""
+    value = match.group(2)
+    if value.startswith('"'):
+        return match.group(1) + '"<REDACTED-SERIAL>"'
+    return match.group(1) + "<REDACTED-SERIAL>"
+
+
 def _redact_user(match: re.Match) -> str:
     keyword = match.group(1)
     name = match.group(2)
@@ -311,6 +330,51 @@ _PII_RULES: list = [
     ("serial-number",
      re.compile(r'(?i)\b(serial[ _-]?(?:number|num|no)?|s/n)(\s*[:=#]?\s*)(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{4,}\b'),
      r'\1\2<REDACTED-SERIAL>'),
+    # MAC addresses (colon / hyphen / Cisco dot notation). Lookarounds
+    # keep UUIDs, times (10:01:02) and partial tokens intact.
+    (
+        "mac-address",
+        re.compile(
+            r"(?<![0-9A-Za-z:-])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Za-z:-])"
+            r"|(?<![\w.])(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}(?![\w]|\.[0-9A-Fa-f])"
+        ),
+        "<REDACTED-MAC>",
+    ),
+    # Unchanged default hostnames ARE the serial (`set hostname <serial>`,
+    # quoted or not): 12-20 alnum chars with a digit and an uppercase
+    # letter. Lowercase assigned names (branchrouter01) and hyphenated
+    # names (edge-fw-01, FortiGate-81F) survive.
+    (
+        "serial-hostname",
+        re.compile(
+            r"(\bset[ \t]+hostname[ \t]+)(?=\"?(?=[A-Za-z0-9]*[A-Z])[A-Za-z0-9]*\d)"
+            r"(\"[A-Za-z0-9]{12,20}\"|[A-Za-z0-9]{12,20})"
+        ),
+        _redact_serial_hostname,
+    ),
+    # Fortinet hardware serials: exactly 16 alphanumerics with a vendor
+    # prefix (FG/FP + 14, FGT/FAP/FSW + 13, S<3 digits> + 12) and at
+    # least one digit. Uppercase-only, so model names (FG100E),
+    # lowercase hashes/SHAs and ordinary words survive.
+    (
+        "fortinet-serial",
+        re.compile(
+            r"\b(?:(?:FG|FP)(?=[A-Z0-9]{0,20}\d)[A-Z0-9]{14}"
+            r"|(?:FGT|FAP|FSW)(?=[A-Z0-9]{0,20}\d)[A-Z0-9]{13}"
+            r"|S\d{3}(?=[A-Z0-9]{0,20}\d)[A-Z0-9]{12})\b"
+        ),
+        "<REDACTED-SERIAL>",
+    ),
+    # FortiOS device geolocation on `set` lines and `get` output:
+    # preserve the key, redact the coordinate value.
+    (
+        "fortios-geo-coordinates",
+        re.compile(
+            r"(?i)(\b(?:set[ \t]+(?:gui-device-)?|gui-device-)(?:latitude|longitude)"
+            r'(?:[ \t]+|[ \t]*[:=][ \t]*))"?(?![<\s])[+-]?\d{1,3}\.\d{2,}"?'
+        ),
+        r'\1"<REDACTED-GEO>"',
+    ),
 ]
 
 
@@ -409,15 +473,21 @@ def sanitize(
     mask_public_ip: bool | None = None,
     *,
     prefix_preserving: bool | None = None,
+    mask_mac: bool = True,
 ) -> tuple[str, int]:
     """Redact secrets (and optionally PII) from a config blob.
 
     ``mask_public_ip`` defaults to ``mask_pii``. The LLM gateway passes
     ``False`` because its reversible vault tokenizes every address instead.
+    ``mask_mac=False`` likewise skips the irreversible MAC rule so the
+    gateway vault can tokenize MACs reversibly (distinct tokens).
 
     Returns (sanitized_text, total_redactions).
     """
-    out, total = _apply_rules(text, _RULES + _PII_RULES if mask_pii else _RULES)
+    rules = _RULES + _PII_RULES if mask_pii else _RULES
+    if not mask_mac:
+        rules = [r for r in rules if r[0] != "mac-address"]
+    out, total = _apply_rules(text, rules)
     if mask_pii if mask_public_ip is None else mask_public_ip:
         out, n = _mask_public_ipv4(out, prefix_preserving=prefix_preserving)
         total += n
