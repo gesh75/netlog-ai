@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import heapq
+import ipaddress
 import json
 import logging
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -90,6 +92,17 @@ _PLACEHOLDER_RE: re.Pattern[str] = re.compile(
 # fenced as data; hostnames additionally pass this single-token check.
 _HOST_TOKEN_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
 
+def _is_host_token(token: str) -> bool:
+    """True for a single-token device name: hostname token or IPv6 literal."""
+    if _HOST_TOKEN_RE.match(token):
+        return True
+    try:
+        ipaddress.IPv6Address(token)
+    except ValueError:
+        return False
+    return True
+
+
 
 # One shared cap for every display truncation in this module. Text cut to
 # the cap carries a visible marker so a reader never mistakes a partial
@@ -112,7 +125,7 @@ def _valid_hostnames(hosts: Iterable[Any] | None) -> list[str]:
     for h in hosts or ():
         if isinstance(h, str):
             token = h.strip()
-            if _HOST_TOKEN_RE.match(token):
+            if _is_host_token(token):
                 out.append(token)
     return out
 
@@ -124,6 +137,8 @@ def _clamp_score(value: Any, default: int = 0) -> int:
     try:
         number = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
         return default
     return max(0, min(100, int(number)))
 
@@ -139,22 +154,16 @@ def _as_text(value: Any, fallback: str = "") -> str:
 
 def _scrub_placeholders(bullet: str, allowed_hostnames: list[str]) -> str:
     """Replace generic placeholders (R1, SW2, CR-01, spine-X) with a neutral
-    marker when the bullet doesn't otherwise reference a real hostname.
+    marker, judging each placeholder by inventory membership.
 
-    If the bullet already names at least one real host from the inventory,
-    we leave placeholders alone — the operator can still see the LLM's
-    intent. Otherwise we substitute '[hostname?]' so the lie is visible.
+    A placeholder-shaped name that IS in the inventory is a real device
+    (R1 can be a genuine hostname) and stays; any other placeholder is
+    scrubbed even when the bullet also names a real host — a fabricated
+    SW2 must not hide behind a genuine leaf1.
     """
     if not _PLACEHOLDER_RE.search(bullet):
         return bullet
-    bullet_lc = bullet.lower()
     inventory = {h.lower() for h in allowed_hostnames if h}
-    has_real_host = any(h and h in bullet_lc for h in inventory)
-    if has_real_host:
-        return bullet
-    # Scrub by inventory membership, not shape alone: a real device can
-    # legitimately be named R1, so a placeholder-shaped name that IS in the
-    # full inventory stays; only absent names are replaced.
     def _repl(m: re.Match[str]) -> str:
         return m.group(0) if m.group(0).lower() in inventory else "[hostname?]"
 
@@ -626,11 +635,13 @@ def _group_actionable(e: ClassifiedEvent, seen: dict, seq: int,
         "description": e.description,
         "count": 0,
         "devices": set(),
+        "devices_seen": set(),  # every distinct host (exact count)
         "msg_heap": [],
         "entities": set(),
         "plain": set(),     # devices with events that carry no entity identity
         "capped": False,    # entity / plain sample hit _MAX_GROUP_ENTITIES
-        "overflow": 0,      # events whose entity/host arrived after the cap
+        "overflow": 0,      # distinct entities/hosts seen past the cap
+        "overflow_entities": set(),
     })
     bucket["count"] += 1
     sample = bucket["entities"] if entity is not None else bucket["plain"]
@@ -638,10 +649,15 @@ def _group_actionable(e: ClassifiedEvent, seen: dict, seq: int,
         sample.add(entity if entity is not None else e.hostname)
     elif (entity if entity is not None else e.hostname) not in sample:
         bucket["capped"] = True
-        bucket["overflow"] = int(bucket.get("overflow") or 0) + 1
-    if e.hostname and (e.hostname in bucket["devices"]
-                        or len(bucket["devices"]) < _MAX_TRACKED_HOSTS):
-        bucket["devices"].add(e.hostname)
+        overflow_entities = bucket.setdefault("overflow_entities", set())
+        if len(overflow_entities) < _MAX_GROUP_ENTITIES:
+            overflow_entities.add(entity if entity is not None else e.hostname)
+        bucket["overflow"] = len(overflow_entities)
+    if e.hostname:
+        bucket.setdefault("devices_seen", set()).add(e.hostname)
+        if (e.hostname in bucket["devices"]
+                or len(bucket["devices"]) < _MAX_TRACKED_HOSTS):
+            bucket["devices"].add(e.hostname)
     entry = (event_time(e) or datetime.min, -seq, _cap_display(e.message))
     if len(bucket["msg_heap"]) < 5:
         heapq.heappush(bucket["msg_heap"], entry)
@@ -683,11 +699,13 @@ def _active_incident_counts(seen: dict, entity_report: dict | None = None) -> di
             if state is None or state.status in ("active", "flapping"):
                 bucket.add(ent)
         bucket.update(("", host, b["description"]) for host in b.get("plain") or ())
-        # Overflow term (#10): entities past the sample cap are real
-        # problems the capped sample cannot name. Each overflow event adds
-        # one bounded term (at most _MAX_GROUP_ENTITIES per group) so a
-        # capped group never reads as only its first 200 entities.
-        overflow = int(b.get("overflow") or 0)
+        # Overflow term (#10): distinct entities past the sample cap are
+        # real problems the capped sample cannot name. Repeats of the same
+        # omitted entity count once; at most _MAX_GROUP_ENTITIES distinct
+        # overflow entities are tracked per group.
+        overflow_entities = b.get("overflow_entities")
+        overflow = (len(overflow_entities) if overflow_entities is not None
+                    else int(b.get("overflow") or 0))
         if overflow:
             bucket.update(
                 ("", f"__overflow__{i}", b["description"])
@@ -721,6 +739,7 @@ def _finalize_action_items(seen: dict, llm_top_n: int = 3,
     for idx, key in enumerate(sorted_keys):
         b = seen[key]
         all_devices = sorted(b["devices"])
+        exact_device_count = len(b.get("devices_seen") or all_devices)
         devices = all_devices[:10]
         # Heap → newest-first message list (ts desc, then arrival order)
         messages = [m for _, _, m in sorted(b["msg_heap"], reverse=True)]
@@ -734,7 +753,7 @@ def _finalize_action_items(seen: dict, llm_top_n: int = 3,
             sample_messages=messages,
             skip_llm=(idx >= llm_top_n),
             evidence=evidence,
-            device_total=len(all_devices),
+            device_total=exact_device_count,
         )
         items.append(ActionItem(
             severity=b["severity"],
@@ -742,7 +761,7 @@ def _finalize_action_items(seen: dict, llm_top_n: int = 3,
             description=b["description"],
             count=b["count"],
             devices=devices,
-            device_count=len(all_devices),
+            device_count=exact_device_count,
             sample_messages=messages[:3],
             deep_analysis=deep,
             state=states[key][0],
@@ -792,13 +811,16 @@ def _split_bullets(text: str) -> list[str]:
     """Split model output into bullets on bullet prefixes only.
 
     Wrapped continuation lines join the previous bullet instead of becoming
-    bullets of their own. A final line with no terminator and no trailing
-    newline is treated as cut off by the token limit and dropped.
+    bullets of their own. A final line without terminator/trailing newline
+    is kept — the prompt does not require trailing punctuation, so a
+    complete bullet must not be mistaken for token-limit truncation. Only
+    a tail ending on an explicit continuation marker (hyphen, comma, open
+    bracket ...) is treated as cut off and dropped.
     """
     lines = text.split("\n")
     if lines and not text.endswith("\n"):
-        last = lines[-1].strip()
-        if last and last[-1] not in ".!?\u2026\"')]}":
+        last = lines[-1].rstrip()
+        if last and last[-1] in "-/,;:([{":
             lines = lines[:-1]
     bullets: list[str] = []
     for line in lines:
@@ -831,7 +853,7 @@ def _executive_summary(
         anchor_items = items[:5]
         allowed_hostnames = sorted({
             h.lower() for a in anchor_items for h in _valid_hostnames(a.devices)[:5]
-            if _HOST_TOKEN_RE.match(h.lower())
+            if _is_host_token(h)
         })
         omitted_hostnames = sum(len(a.devices or []) for a in items) - sum(
             min(5, len(a.devices or [])) for a in anchor_items
@@ -1546,7 +1568,7 @@ def analyze_site(
     devices_seen: list[str] = []
     for d in devices:
         hostname = d.get("hostname") or ""
-        if not isinstance(hostname, str) or not _HOST_TOKEN_RE.match(hostname.strip()):
+        if not isinstance(hostname, str) or not _is_host_token(hostname.strip()):
             continue
         hostname = hostname.strip()
         cfg = d.get("config_text") or ""

@@ -31,8 +31,8 @@ def test_cap_display_truncates_to_cap_with_marker() -> None:
 
 def test_valid_hostnames_filters_non_tokens() -> None:
     assert analyzer._valid_hostnames(None) == []
-    hosts = ["leaf1", " spine-2 ", "bad host", "host;rm -rf", "", "-lead", "sw_1.example", 42, None]
-    assert analyzer._valid_hostnames(hosts) == ["leaf1", "spine-2", "sw_1.example"]
+    hosts = ["leaf1", " spine-2 ", "bad host", "host;rm -rf", "", "-lead", "sw_1.example", "fd00::1", 42, None]
+    assert analyzer._valid_hostnames(hosts) == ["leaf1", "spine-2", "sw_1.example", "fd00::1"]
 
 
 def test_clamp_score() -> None:
@@ -43,6 +43,9 @@ def test_clamp_score() -> None:
     assert analyzer._clamp_score("not-a-number") == 0
     assert analyzer._clamp_score(None, default=7) == 7
     assert analyzer._clamp_score(True, default=3) == 3
+    assert analyzer._clamp_score(float("inf")) == 0
+    assert analyzer._clamp_score(float("nan")) == 0
+    assert analyzer._clamp_score("1e999") == 0
 
 
 def test_as_text() -> None:
@@ -84,9 +87,14 @@ def test_split_bullets_numbered_and_preamble() -> None:
     assert analyzer._split_bullets(text) == ["First step", "Second step"]
 
 
-def test_split_bullets_drops_truncated_tail_and_caps() -> None:
-    text = "• Done properly.\n• Cut off mid senten"
-    assert analyzer._split_bullets(text) == ["Done properly."]
+def test_split_bullets_keeps_unterminated_tail_and_caps() -> None:
+    # No trailing punctuation/newline does not mean truncated: a complete
+    # final bullet is kept; only an explicit continuation marker (here a
+    # trailing hyphen) marks a cut-off tail.
+    text = "• Done properly.\n• Restart the peer session"
+    assert analyzer._split_bullets(text) == ["Done properly.", "Restart the peer session"]
+    cut = "• Done properly.\n• Reinstate the peer-"
+    assert analyzer._split_bullets(cut) == ["Done properly."]
     many = "".join(f"• Item {i}.\n" for i in range(8))
     assert len(analyzer._split_bullets(many)) == 6
 
@@ -105,3 +113,35 @@ def test_entity_hints_filters_non_token_and_stoplist_hosts() -> None:
     with llm.entity_hints(hosts=["leaf1", "bad host", "host;evil", "-lead", "under_score", "Switch"]):
         hosts = llm._HINTS.get().hosts
     assert hosts == frozenset({"leaf1", "under_score"})
+
+
+def _fake_event(hostname: str):
+    from ai_log_analyzer.classifier import ClassifiedEvent
+
+    return ClassifiedEvent(
+        timestamp="2026-12-21T00:00:00", hostname=hostname, appname="bgpd",
+        severity="high", severity_raw="high", category="bgp",
+        description="BGP peer down", action="check peer", message="peer down",
+    )
+
+
+def test_group_overflow_counts_distinct_entities_once() -> None:
+    seen: dict = {}
+    for i in range(250):
+        analyzer._group_actionable(_fake_event("h1"), seen, i, entity=("bgp", f"peer-{i}", ""))
+    for j in range(50):  # repeats of an already-overflowed entity
+        analyzer._group_actionable(_fake_event("h1"), seen, 1000 + j, entity=("bgp", "peer-249", ""))
+    bucket = seen[("high", "BGP peer down")]
+    assert bucket["capped"] is True
+    assert bucket["overflow"] == 50
+    assert analyzer._active_incident_counts(seen)["high"] == 250
+
+
+def test_group_devices_seen_counts_exactly_past_tracking_cap() -> None:
+    seen: dict = {}
+    total = analyzer._MAX_TRACKED_HOSTS + 25
+    for i in range(total):
+        analyzer._group_actionable(_fake_event(f"host-{i}"), seen, i)
+    bucket = seen[("high", "BGP peer down")]
+    assert len(bucket["devices"]) == analyzer._MAX_TRACKED_HOSTS
+    assert len(bucket["devices_seen"]) == total
