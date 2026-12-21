@@ -338,6 +338,10 @@ class _StubLLM:
                     {"cli": dict(_DANGEROUS_CLI), "expected": "", "note": ""}]},
                 {"name": "Verify", "goal": "Confirm recovery", "actions": [
                     {"cli": {"eos": "show bgp summary"}, "expected": "Established", "note": ""}]},
+                {"name": "Remediate", "goal": "Apply the permanent fix", "actions": [
+                    {"cli": {"eos": "show running-config | include neighbor"}, "expected": "", "note": ""}]},
+                {"name": "Optimize", "goal": "Prevent recurrence", "actions": [
+                    {"cli": {"eos": "show bgp summary"}, "expected": "Stable", "note": ""}]},
             ],
             "preventive_config": [_DANGEROUS_PREVENTIVE, *_DANGEROUS_PREVENTIVE_EXTRA, "neighbor <peer> bfd"],
             "monitoring": ["Alert: BGP session down for >60 seconds"],
